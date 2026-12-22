@@ -1,0 +1,385 @@
+openapi: 3.1.0
+info:
+  title: Northstar Trading Operations
+  version: 0.1.0
+servers:
+  - url: /api/v1
+security:
+  - bearer: []
+paths:
+  /config:
+    get: {operationId: getConfig, summary: Get deployment mode, security: [], responses: {'200': {$ref: '#/components/responses/Result'}}}
+  /health:
+    get: {operationId: getHealth, summary: Check database readiness, security: [], responses: {'200': {$ref: '#/components/responses/Result'}, '503': {$ref: '#/components/responses/Error'}}}
+  /auth/me:
+    get: {operationId: getIdentity, summary: Read scoped membership and assurance, responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /users:
+    get: {operationId: listUserMemberships, summary: List memberships for the requesting identity, responses: {'200': {$ref: '#/components/responses/Result'}}}
+  /overview:
+    get: {operationId: getOverview, summary: Get scoped activity and financial totals, responses: {'200': {$ref: '#/components/responses/Result'}}}
+  /clients:
+    get: {operationId: listClients, summary: List scoped client accounts, parameters: [{$ref: '#/components/parameters/Filter'}, {$ref: '#/components/parameters/Offset'}], responses: {'200': {$ref: '#/components/responses/Result'}}}
+  /accounts:
+    get: {operationId: listAccounts, summary: List scoped accounts, parameters: [{$ref: '#/components/parameters/Filter'}, {$ref: '#/components/parameters/Offset'}], responses: {'200': {$ref: '#/components/responses/Result'}}}
+    post:
+      operationId: addAccount
+      summary: Add a simulated account requiring client consent
+      description: Requires Master Trader role and assurance level 2.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [name, venue, owner_id]
+              properties:
+                name: {type: string, minLength: 1, maxLength: 80}
+                venue: {$ref: '#/components/schemas/Venue'}
+                owner_id: {type: string, description: Client membership UUID. Empty is permitted for a demo fixture.}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /accounts/{id}:
+    patch:
+      operationId: updateAccount
+      summary: Save authorized account settings
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              minProperties: 1
+              properties:
+                enabled: {type: boolean}
+                connected: {type: boolean}
+                authorized: {type: boolean, description: Client owner only}
+                copy_buy: {type: boolean}
+                copy_sell: {type: boolean}
+                copy_exit: {type: boolean}
+                max_qty: {type: string}
+                max_notional: {type: string}
+                max_exposure: {type: string}
+                max_daily_loss: {type: string}
+                max_daily_trades: {type: integer, minimum: 1}
+                max_positions: {type: integer, minimum: 1}
+                multiplier: {type: string}
+                allocation: {type: string}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /accounts/{account}/shark:
+    parameters:
+      - {name: account, in: path, required: true, schema: {type: string, format: uuid}}
+    get: {operationId: getClientSharkWallet, summary: Read scoped client wallet status and balances, responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+    put:
+      operationId: connectClientSharkWallet
+      summary: Verify and save client-owned Shark wallet credentials
+      description: Requires the authenticated client account owner with assurance level 2.
+      requestBody: {$ref: '#/paths/~1exchanges~1shark~1connection/put/requestBody'}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+    delete:
+      operationId: disconnectClientSharkWallet
+      summary: Remove the client wallet credentials and metadata
+      description: Requires the authenticated client account owner with assurance level 2.
+      requestBody: {$ref: '#/components/requestBodies/SharkRevision'}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /accounts/{account}/shark/recheck:
+    parameters:
+      - {name: account, in: path, required: true, schema: {type: string, format: uuid}}
+    post:
+      operationId: recheckClientSharkWallet
+      summary: Refresh the client wallet balances and status
+      description: Requires the authenticated client account owner with assurance level 2.
+      requestBody: {$ref: '#/components/requestBodies/SharkRevision'}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /exchanges:
+    get: {operationId: listExchanges, summary: List simulator and gated exchange capabilities, responses: {'200': {$ref: '#/components/responses/Result'}}}
+  /exchanges/shark/ticker/{symbol}:
+    get:
+      operationId: getSharkTicker
+      summary: Read a documented public ticker in paper mode
+      parameters:
+        - {name: symbol, in: path, required: true, schema: {type: string, pattern: '^[A-Z0-9]{3,24}$'}}
+      responses: {'200': {$ref: '#/components/responses/Result'}, '502': {$ref: '#/components/responses/Error'}}
+  /trading/markets:
+    get: {operationId: getMarkets, summary: Get simulation reference prices, responses: {'200': {$ref: '#/components/responses/Result'}}}
+  /trading/preview:
+    post:
+      operationId: previewInstruction
+      summary: Evaluate each account against the proposed instruction
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/Command'}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /trading/commands:
+    post:
+      operationId: submitInstruction
+      summary: Confirm a simulated trade command and queue account jobs
+      description: Requires Master Trader role and assurance level 2.
+      parameters:
+        - {name: Idempotency-Key, in: header, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [command, preview]
+              properties:
+                command: {$ref: '#/components/schemas/Command'}
+                preview:
+                  type: array
+                  items: {$ref: '#/components/schemas/Target'}
+      responses: {'200': {$ref: '#/components/responses/Result'}, '409': {$ref: '#/components/responses/Error'}, default: {$ref: '#/components/responses/Error'}}
+  /risk/stop:
+    post:
+      operationId: changeStop
+      summary: Stop or resume a workspace or venue
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [stopped]
+              additionalProperties: false
+              properties:
+                venue: {type: string, enum: ['', Atlas Paper, Meridian Paper]}
+                stopped: {type: boolean}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /executions:
+    get: {operationId: listExecutions, summary: List account executions, parameters: [{$ref: '#/components/parameters/Filter'}, {$ref: '#/components/parameters/Offset'}], responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /executions/batches/{id}:
+    get:
+      operationId: getExecutionBatchTiming
+      summary: Read a simulated batch's dispatch timing and account counts
+      description: Requires Master Trader role.
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /orders:
+    get: {operationId: listOrders, summary: List submitted orders, parameters: [{$ref: '#/components/parameters/Filter'}, {$ref: '#/components/parameters/Offset'}], responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /fills:
+    get: {operationId: listFills, summary: Read the fill ledger, parameters: [{$ref: '#/components/parameters/Filter'}, {$ref: '#/components/parameters/Offset'}], responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /positions:
+    get: {operationId: listPositions, summary: List open managed positions, parameters: [{$ref: '#/components/parameters/Filter'}, {$ref: '#/components/parameters/Offset'}], responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /analytics:
+    get: {operationId: listLatencySamples, summary: List execution timing samples, parameters: [{$ref: '#/components/parameters/Filter'}, {$ref: '#/components/parameters/Offset'}], responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /analytics/profile:
+    get: {operationId: getLatencyProfile, summary: Read scoped latency percentiles for the last 24 hours, responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /reports/range:
+    get:
+      operationId: getFillRangeReport
+      summary: "Aggregate simulated fills by client, market, and UTC hour"
+      description: The interval can span up to 31 days.
+      parameters:
+        - {name: from, in: query, required: true, description: Inclusive start, schema: {type: string, format: date-time}}
+        - {name: to, in: query, required: true, description: Exclusive end, schema: {type: string, format: date-time}}
+        - {$ref: '#/components/parameters/Filter'}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /reports:
+    get: {operationId: listReportFills, summary: List fill rows for reporting, parameters: [{$ref: '#/components/parameters/Filter'}, {$ref: '#/components/parameters/Offset'}], responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /notifications:
+    get: {operationId: listNotifications, summary: List in-app event updates, parameters: [{$ref: '#/components/parameters/Filter'}, {$ref: '#/components/parameters/Offset'}], responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /audit:
+    get: {operationId: listAuditEvents, summary: List Master Trader audit events, parameters: [{$ref: '#/components/parameters/Filter'}, {$ref: '#/components/parameters/Offset'}], responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /pnl:
+    get: {operationId: getPnL, summary: Get scoped P&L and daily activity totals, responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /settings:
+    get: {operationId: getSettings, summary: Read workspace defaults, responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+    patch:
+      operationId: updateSettings
+      summary: Update the requesting user's report timezone or in-app notifications
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              minProperties: 1
+              additionalProperties: false
+              properties:
+                report_timezone: {type: string, enum: [Asia/Kolkata, UTC, America/New_York, Europe/London, Asia/Singapore]}
+                in_app: {type: boolean}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /reports/daily:
+    get: {operationId: listDailyReports, summary: List scheduled reports for the workspace master, responses: {'200': {$ref: '#/components/responses/Result'}}}
+  /notifications/deliveries:
+    get: {operationId: listDeliveryStatuses, summary: List outbound provider acceptance statuses, responses: {'200': {$ref: '#/components/responses/Result'}}}
+  /exchanges/shark/connection:
+    get: {operationId: getSharkConnection, summary: Read sanitized Shark connection status, responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+    put:
+      operationId: connectSharkAccount
+      summary: Verify and save a Shark futures wallet credential pair
+      description: Requires a paper workspace master with assurance level 2. This route performs a wallet read.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [revision, api_key, api_secret, margin_asset]
+              properties:
+                revision: {type: string, description: Existing revision or empty on first connect}
+                api_key: {type: string, maxLength: 512, writeOnly: true}
+                api_secret: {type: string, maxLength: 512, writeOnly: true}
+                margin_asset: {type: string, pattern: '^[A-Z0-9]{2,12}$'}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+    delete:
+      operationId: disconnectSharkAccount
+      summary: Remove the saved Shark connection
+      requestBody: {$ref: '#/components/requestBodies/SharkRevision'}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /exchanges/shark/connection/recheck:
+    post:
+      operationId: recheckSharkAccount
+      summary: Recheck the saved Shark futures wallet credentials
+      requestBody: {$ref: '#/components/requestBodies/SharkRevision'}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /exchanges/shark/live:
+    get: {operationId: getSharkLiveStatus, summary: Get live deployment readiness and workspace controls, responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /exchanges/shark/live/enable:
+    post:
+      operationId: enableSharkLive
+      summary: Recheck the current wallet and enable a contract for live orders
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [connection_revision, settings_revision, symbol, max_quantity, confirm]
+              properties:
+                connection_revision: {type: string, format: uuid}
+                settings_revision: {type: string, description: Current settings revision or empty if no settings exist}
+                symbol: {type: string, example: BTCUSDT}
+                max_quantity: {type: string, description: Positive decimal maximum Shark quantity for each order}
+                confirm: {const: true}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /exchanges/shark/live/disable:
+    post: {operationId: disableSharkLive, summary: Disable future live submissions, responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+  /exchanges/shark/live/orders:
+    get: {operationId: listSharkLiveOrders, summary: Read recent live attempts and saved exchange status, responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}}
+    post:
+      operationId: placeSharkLiveOrder
+      summary: Reserve and send one explicitly confirmed live limit order
+      description: Uses real funds on the connected exchange. Requires a configured live deployment and an activated workspace master with AAL2. Reuse the same request ID for a network retry.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [request_id, settings_revision, symbol, side, quantity, limit_price, reduce_only, confirm]
+              properties:
+                request_id: {type: string, format: uuid}
+                settings_revision: {type: string, format: uuid}
+                symbol: {type: string, example: BTCUSDT}
+                side: {enum: [BUY, SELL]}
+                quantity: {type: string, description: Decimal Shark order quantity}
+                limit_price: {type: string, description: Decimal limit price in the contract quote currency}
+                reduce_only: {type: boolean}
+                confirm: {const: true}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /exchanges/shark/live/orders/{id}/refresh:
+    post:
+      operationId: refreshSharkLiveOrder
+      summary: Read exchange status for a known acknowledged order
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+  /exchanges/shark/live/orders/{id}/review:
+    post:
+      operationId: reviewSharkLiveOrder
+      summary: Record explicit human account review of an unresolved order
+      parameters:
+        - {name: id, in: path, required: true, schema: {type: string, format: uuid}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [confirm]
+              properties:
+                confirm: {const: true}
+      responses: {'200': {$ref: '#/components/responses/Result'}, default: {$ref: '#/components/responses/Error'}}
+components:
+  requestBodies:
+    SharkRevision:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [revision]
+            properties:
+              revision: {type: string, format: uuid}
+  securitySchemes:
+    bearer: {type: http, scheme: bearer, bearerFormat: JWT}
+  parameters:
+    Filter: {name: id, in: query, schema: {type: string, format: uuid}}
+    Offset: {name: offset, in: query, schema: {type: integer, minimum: 0, maximum: 10000, default: 0}}
+  responses:
+    Result:
+      description: Successful scoped response
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [success, data, request_id]
+            properties:
+              success: {const: true}
+              data: {}
+              request_id: {type: string, format: uuid}
+    Error:
+      description: Failed request
+      content:
+        application/json:
+          schema:
+            type: object
+            required: [success, error_code, message, request_id]
+            properties:
+              success: {const: false}
+              error_code: {type: string}
+              message: {type: string}
+              request_id: {type: string, format: uuid}
+  schemas:
+    Venue: {type: string, enum: [Atlas Paper, Meridian Paper]}
+    Command:
+      type: object
+      additionalProperties: false
+      required: [pair, strategy, side, order_type, sizing, quantity, limit_price, accounts]
+      properties:
+        pair: {type: string, enum: [BTC/USDT, ETH/USDT, SOL/USDT]}
+        strategy: {type: string, pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$'}
+        side: {type: string, enum: [BUY, SELL, EXIT]}
+        order_type: {type: string, enum: [MARKET, LIMIT]}
+        sizing: {type: string, enum: [fixed, multiplier, allocation]}
+        quantity: {type: string, description: Decimal lot quantity used for fixed and multiplier sizing}
+        limit_price: {type: string, description: Decimal limit price or empty for market}
+        accounts:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items: {type: string, format: uuid}
+    Target:
+      type: object
+      additionalProperties: false
+      required: [id, name, venue, quantity, estimated, reason]
+      properties:
+        id: {type: string, format: uuid}
+        name: {type: string}
+        venue: {$ref: '#/components/schemas/Venue'}
+        quantity: {type: string}
+        estimated: {type: string}
+        reason: {type: string, description: Empty for eligible accounts}

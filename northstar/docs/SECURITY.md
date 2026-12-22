@@ -1,0 +1,10 @@
+# Security
+
+- Paper requires a configured Supabase Auth project. The backend sends the bearer intact to the configured project's Auth user endpoint for signature verification, then independently binds the user ID and checks issuer, audience, expiry and authenticated role. MFA assurance level 2 gates write operations. Use access-token expiry and Supabase session controls for revocation.
+- The browser uses in-memory Supabase session storage. The only persisted browser preference is theme. Supply the Supabase publishable key as a browser build input.
+- Demo requires a loopback bind, local request peer, local host name and a demo database scope. Its two local personas have fixture-only data.
+- WebSocket authentication is by first frame, restricted by exact Origin, read limits and a five-second initial deadline. It sends only an opaque change cursor. It periodically checks membership and closes after token expiry. Clients refetch authorized REST records.
+- API JSON is size-limited and rejects unknown fields. SQL identifiers in updates are server-owned and values are bind parameters. Private schema grants, tenant RLS, composite foreign keys, and role checks are used together.
+- Production static serving sets CSP, frame/referrer/content protections and selective caching. Terminate HTTPS and enforce a distributed rate limit at the deployment edge. The application has a bounded process-wide API limiter and a separate stream cap.
+- The Shark dashboard connector stores an encrypted credential pair only after a verified paper master passes MFA and a signed futures wallet read succeeds. The credential form performs a wallet read. The separate live ticket requires deployment opt-in, per-workspace activation, MFA and confirmation of each order. Use a dedicated runtime vault key. APIs return check metadata without credentials, exchange balances or provider response bodies. There are no withdrawal endpoints.
+- Proxy, SSO, browser recovery, provider delivery, and operational deployment checks remain environment-dependent. See implementation status for executed security verification.
