@@ -51,6 +51,8 @@ type OrderCheckInput struct {
 	Symbol         string
 	MarketType     string // SPOT | FUTURES
 	Side           string // BUY | SELL | EXIT
+	OrderType      string // MARKET | LIMIT
+	ReduceOnly     bool
 	Quantity       decimal.Decimal
 	ReferencePrice decimal.Decimal
 	LimitPrice     *decimal.Decimal
@@ -88,19 +90,25 @@ func Validate(global GlobalContext, acct AccountState, limits RiskLimits, order 
 		failures = append(failures, "AUTOMATED_TRADING_DISABLED")
 	}
 
-	switch order.Side {
-	case "BUY":
-		if !acct.CopyBuy {
-			failures = append(failures, "COPY_BUY_DISABLED")
-		}
-	case "SELL":
-		if !acct.CopySell {
-			failures = append(failures, "COPY_SELL_DISABLED")
-		}
-	case "EXIT":
+	if order.ReduceOnly || order.Side == "EXIT" {
 		if !acct.CopyExit {
 			failures = append(failures, "COPY_EXIT_DISABLED")
 		}
+	} else {
+		switch order.Side {
+		case "BUY":
+			if !acct.CopyBuy {
+				failures = append(failures, "COPY_BUY_DISABLED")
+			}
+		case "SELL":
+			if !acct.CopySell {
+				failures = append(failures, "COPY_SELL_DISABLED")
+			}
+		}
+	}
+
+	if order.OrderType == "LIMIT" && (order.LimitPrice == nil || order.LimitPrice.LessThanOrEqual(decimal.Zero)) {
+		failures = append(failures, "MISSING_LIMIT_PRICE")
 	}
 
 	if order.MarketType == "SPOT" && !acct.AllowSpot {
@@ -110,9 +118,19 @@ func Validate(global GlobalContext, acct AccountState, limits RiskLimits, order 
 		failures = append(failures, "DERIVATIVES_TRADING_DISABLED")
 	}
 
-	// EXIT is allowed to reduce exposure even when entry limits are near capacity,
+	if len(limits.AllowedSymbols) > 0 && !slices.Contains(limits.AllowedSymbols, order.Symbol) {
+		failures = append(failures, "SYMBOL_NOT_ALLOWED")
+	}
+	if len(limits.AllowedExchanges) > 0 && !slices.Contains(limits.AllowedExchanges, order.ExchangeCode) {
+		failures = append(failures, "EXCHANGE_NOT_ALLOWED")
+	}
+	if len(limits.AllowedMarketTypes) > 0 && !slices.Contains(limits.AllowedMarketTypes, order.MarketType) {
+		failures = append(failures, "MARKET_TYPE_NOT_ALLOWED")
+	}
+
+	// Reduce-only / EXIT orders are allowed to reduce exposure even when entry limits are near capacity,
 	// unless account/emergency/permission checks failed above.
-	if order.Side != "EXIT" && limits.RiskProtectionEnabled {
+	if !order.ReduceOnly && order.Side != "EXIT" && limits.RiskProtectionEnabled {
 		if order.Quantity.LessThanOrEqual(decimal.Zero) {
 			failures = append(failures, "INVALID_QUANTITY")
 		}
@@ -141,15 +159,6 @@ func Validate(global GlobalContext, acct AccountState, limits RiskLimits, order 
 		}
 		if order.MarketType == "FUTURES" && limits.MaxLeverage > 0 && order.Leverage > limits.MaxLeverage {
 			failures = append(failures, "EXCEEDS_MAX_LEVERAGE")
-		}
-		if len(limits.AllowedSymbols) > 0 && !slices.Contains(limits.AllowedSymbols, order.Symbol) {
-			failures = append(failures, "SYMBOL_NOT_ALLOWED")
-		}
-		if len(limits.AllowedExchanges) > 0 && !slices.Contains(limits.AllowedExchanges, order.ExchangeCode) {
-			failures = append(failures, "EXCHANGE_NOT_ALLOWED")
-		}
-		if len(limits.AllowedMarketTypes) > 0 && !slices.Contains(limits.AllowedMarketTypes, order.MarketType) {
-			failures = append(failures, "MARKET_TYPE_NOT_ALLOWED")
 		}
 		if order.LimitPrice != nil && order.ReferencePrice.GreaterThan(decimal.Zero) && limits.MaxPriceDeviationPct.GreaterThan(decimal.Zero) {
 			diff := order.LimitPrice.Sub(order.ReferencePrice).Abs()

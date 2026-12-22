@@ -45,9 +45,15 @@ type Config struct {
 	ExecutionTimeout        time.Duration
 	ReconciliationInterval  time.Duration
 
-	SharkBaseURL string
-	SharkWSURL   string
-	SharkTimeout time.Duration
+	SharkBaseURL   string
+	SharkWSURL     string
+	SharkTimeout   time.Duration
+	BinanceBaseURL string
+	BinanceTimeout time.Duration
+	BybitBaseURL   string
+	BybitTimeout   time.Duration
+	OKXBaseURL     string
+	OKXTimeout     time.Duration
 }
 
 func Load() (*Config, error) {
@@ -85,8 +91,14 @@ func Load() (*Config, error) {
 		ExecutionTimeout:       time.Duration(getEnvInt("EXECUTION_TIMEOUT_MS", 10000)) * time.Millisecond,
 		ReconciliationInterval: time.Duration(getEnvInt("RECONCILIATION_INTERVAL_SECONDS", 15)) * time.Second,
 		SharkBaseURL:           getEnv("SHARK_EXCHANGE_BASE_URL", "https://api.sharkexchange.in"),
-		SharkWSURL:             getEnv("SHARK_EXCHANGE_WS_URL", "wss://ws.sharkexchange.in"),
+		SharkWSURL:             getEnv("SHARK_EXCHANGE_WS_URL", "wss://fawss-uds.sharkexchange.in/auth-stream"),
 		SharkTimeout:           time.Duration(getEnvInt("SHARK_EXCHANGE_TIMEOUT_MS", 8000)) * time.Millisecond,
+		BinanceBaseURL:         getEnv("BINANCE_BASE_URL", "https://api.binance.com"),
+		BinanceTimeout:         time.Duration(getEnvInt("BINANCE_TIMEOUT_MS", 8000)) * time.Millisecond,
+		BybitBaseURL:           getEnv("BYBIT_BASE_URL", "https://api.bybit.com"),
+		BybitTimeout:           time.Duration(getEnvInt("BYBIT_TIMEOUT_MS", 8000)) * time.Millisecond,
+		OKXBaseURL:             getEnv("OKX_BASE_URL", "https://www.okx.com"),
+		OKXTimeout:             time.Duration(getEnvInt("OKX_TIMEOUT_MS", 8000)) * time.Millisecond,
 	}
 
 	return cfg, nil

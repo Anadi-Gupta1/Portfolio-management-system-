@@ -5,19 +5,21 @@ import "fmt"
 type Status string
 
 const (
-	StatusCREATED                Status = "CREATED"
-	StatusQUEUED                 Status = "QUEUED"
-	StatusPREFLIGHT_PASSED       Status = "PREFLIGHT_PASSED"
-	StatusSUBMITTING             Status = "SUBMITTING"
-	StatusACCEPTED               Status = "ACCEPTED"
-	StatusPARTIALLY_FILLED       Status = "PARTIALLY_FILLED"
-	StatusFILLED                 Status = "FILLED"
-	StatusCANCEL_PENDING         Status = "CANCEL_PENDING"
-	StatusCANCELLED              Status = "CANCELLED"
-	StatusREJECTED               Status = "REJECTED"
-	StatusUNKNOWN                Status = "UNKNOWN"
+	StatusCREATED                 Status = "CREATED"
+	StatusQUEUED                  Status = "QUEUED"
+	StatusCLAIMED                 Status = "CLAIMED"
+	StatusPREFLIGHT_PASSED        Status = "PREFLIGHT_PASSED"
+	StatusSUBMITTING              Status = "SUBMITTING"
+	StatusSUBMITTED               Status = "SUBMITTED"
+	StatusACCEPTED                Status = "ACCEPTED"
+	StatusPARTIALLY_FILLED        Status = "PARTIALLY_FILLED"
+	StatusFILLED                  Status = "FILLED"
+	StatusCANCEL_PENDING          Status = "CANCEL_PENDING"
+	StatusCANCELLED               Status = "CANCELLED"
+	StatusREJECTED                Status = "REJECTED"
+	StatusUNKNOWN                 Status = "UNKNOWN"
 	StatusRECONCILIATION_REQUIRED Status = "RECONCILIATION_REQUIRED"
-	StatusFAILED                 Status = "FAILED"
+	StatusFAILED                  Status = "FAILED"
 )
 
 var validTransitions = map[Status]map[Status]bool{
@@ -26,18 +28,31 @@ var validTransitions = map[Status]map[Status]bool{
 		StatusFAILED: true,
 	},
 	StatusQUEUED: {
-		StatusPREFLIGHT_PASSED: true,
-		StatusREJECTED:         true,
-		StatusFAILED:           true,
-		StatusCANCELLED:        true,
+		StatusCLAIMED:                 true,
+		StatusPREFLIGHT_PASSED:        true,
+		StatusCANCEL_PENDING:          true,
+		StatusREJECTED:                true,
+		StatusFAILED:                  true,
+		StatusCANCELLED:               true,
+		StatusRECONCILIATION_REQUIRED: true,
+	},
+	StatusCLAIMED: {
+		StatusPREFLIGHT_PASSED:        true,
+		StatusSUBMITTING:              true,
+		StatusCANCEL_PENDING:          true,
+		StatusCANCELLED:               true,
+		StatusRECONCILIATION_REQUIRED: true,
+		StatusFAILED:                  true,
 	},
 	StatusPREFLIGHT_PASSED: {
-		StatusSUBMITTING: true,
-		StatusREJECTED:   true,
-		StatusFAILED:     true,
-		StatusCANCELLED:  true,
+		StatusSUBMITTING:              true,
+		StatusREJECTED:                true,
+		StatusFAILED:                  true,
+		StatusCANCELLED:               true,
+		StatusRECONCILIATION_REQUIRED: true,
 	},
 	StatusSUBMITTING: {
+		StatusSUBMITTED:               true,
 		StatusACCEPTED:                true,
 		StatusPARTIALLY_FILLED:        true,
 		StatusFILLED:                  true,
@@ -45,6 +60,15 @@ var validTransitions = map[Status]map[Status]bool{
 		StatusUNKNOWN:                 true,
 		StatusRECONCILIATION_REQUIRED: true,
 		StatusFAILED:                  true,
+	},
+	StatusSUBMITTED: {
+		StatusACCEPTED:                true,
+		StatusPARTIALLY_FILLED:        true,
+		StatusFILLED:                  true,
+		StatusCANCEL_PENDING:          true,
+		StatusCANCELLED:               true,
+		StatusREJECTED:                true,
+		StatusRECONCILIATION_REQUIRED: true,
 	},
 	StatusACCEPTED: {
 		StatusPARTIALLY_FILLED:        true,

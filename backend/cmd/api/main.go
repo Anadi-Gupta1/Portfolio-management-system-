@@ -13,7 +13,10 @@ import (
 	"github.com/trading-platform/backend/internal/config"
 	"github.com/trading-platform/backend/internal/database"
 	"github.com/trading-platform/backend/internal/exchanges"
+	"github.com/trading-platform/backend/internal/listener"
 	"github.com/trading-platform/backend/internal/notifications"
+	"github.com/trading-platform/backend/internal/repository"
+	"github.com/trading-platform/backend/internal/security"
 	"github.com/trading-platform/backend/internal/trading"
 	"github.com/trading-platform/backend/internal/websocket"
 )
@@ -42,18 +45,48 @@ func main() {
 	}
 	defer db.Close()
 
+	var encryptor *security.EnvelopeEncryptor
+	if cfg.CredentialMasterKeyB64 != "" {
+		enc, encErr := security.NewEnvelopeEncryptor(cfg.CredentialMasterKeyB64)
+		if encErr != nil {
+			logger.Error("encryptor_init_failed", "error", encErr)
+			os.Exit(1)
+		}
+		encryptor = enc
+	}
+
 	registry := exchanges.NewRegistry()
 	if cfg.TradingMode == config.ModeLive && cfg.LiveTradingEnabled {
 		registry.Register(exchanges.NewSharkAdapter(cfg.SharkBaseURL, cfg.SharkTimeout))
+		registry.Register(exchanges.NewBinanceAdapter(cfg.BinanceBaseURL, cfg.BinanceTimeout))
+		registry.Register(exchanges.NewBybitAdapter(cfg.BybitBaseURL, cfg.BybitTimeout))
+		registry.Register(exchanges.NewOKXAdapter(cfg.OKXBaseURL, cfg.OKXTimeout))
 	} else {
 		// DEMO and PAPER modes strictly use isolated mock/paper adapters — never live credentials
 		registry.Register(exchanges.NewMockAdapter("shark", "Shark Exchange ("+string(cfg.TradingMode)+")"))
+		registry.Register(exchanges.NewMockAdapter("binance", "Binance ("+string(cfg.TradingMode)+")"))
+		registry.Register(exchanges.NewMockAdapter("bybit", "Bybit ("+string(cfg.TradingMode)+")"))
+		registry.Register(exchanges.NewMockAdapter("okx", "OKX ("+string(cfg.TradingMode)+")"))
 	}
 
 	hub := websocket.NewHub(cfg, logger)
 	notifSvc := notifications.NewService(logger)
 	tradingSvc := trading.NewService(cfg, logger, registry, hub, notifSvc)
+	sharkDirect := exchanges.NewSharkAdapter(cfg.SharkBaseURL, cfg.SharkTimeout)
+	listenerMgr := listener.NewListenerManager(sharkDirect, cfg.SharkWSURL, logger, tradingSvc.HandleDetectedMasterEvent)
+	listenerMgr.SetPositionHandler(tradingSvc.HandleMasterPositionUpdate)
+	tradingSvc.SetListenerManager(listenerMgr)
+	if db != nil {
+		repo := repository.NewPostgresRepository(db, encryptor)
+		listenerMgr.SetDurableStore(repo)
+		tradingSvc.SetPersistence(repo, encryptor)
+	} else if encryptor != nil {
+		tradingSvc.SetPersistence(nil, encryptor)
+	}
 	tradingSvc.StartWorkers(ctx)
+	if err := tradingSvc.RestoreFromDatabase(ctx); err != nil {
+		logger.Warn("startup_restore_failed", "error", err)
+	}
 
 	router := api.NewRouter(cfg, logger, db, registry, tradingSvc, notifSvc, hub)
 

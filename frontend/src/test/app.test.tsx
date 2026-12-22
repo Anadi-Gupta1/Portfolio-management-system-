@@ -25,7 +25,7 @@ describe('ApexSync Frontend', () => {
   });
 
   it('redirects unauthenticated users to /login', () => {
-    renderWithRouter('/terminal');
+    renderWithRouter('/copy-monitor');
     expect(screen.getByText('ApexSync Trading Platform')).toBeInTheDocument();
   });
 
@@ -38,13 +38,14 @@ describe('ApexSync Frontend', () => {
     expect(localStorage.getItem('apexsync_theme')).toBe('light');
   });
 
-  it('enters DEMO mode as Master Trader and navigates to Master Terminal', () => {
+  it('enters DEMO mode as Master Trader and navigates to Copy Monitor without manual order ticket', () => {
     renderWithRouter('/login');
     fireEvent.click(screen.getByRole('button', { name: /Demo: Master Trader/i }));
     expect(screen.getByText('Operations Overview')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Master Terminal'));
-    expect(screen.getByText('Master Trading Terminal')).toBeInTheDocument();
-    expect(screen.getByText(/Target Client Accounts/i)).toBeInTheDocument();
+    expect(screen.queryByText('Master Terminal')).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText('Copy Monitor'));
+    expect(screen.getByText('Master Copy-Trading Monitor')).toBeInTheDocument();
+    expect(screen.getByText(/Master Exchange Connection \(SharkExchange\)/i)).toBeInTheDocument();
   });
 
   it('computes decimal-safe financial values without IEEE-754 drift', () => {

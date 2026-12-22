@@ -5,7 +5,7 @@ import { useAppStore } from '@/stores/useAppStore';
 import { AppShell } from '@/components/layout/AppShell';
 import { LoginPage } from '@/pages/LoginPage';
 import { DashboardPage } from '@/pages/DashboardPage';
-import { MasterTerminalPage } from '@/pages/MasterTerminalPage';
+import { MasterCopyMonitorPage } from '@/pages/MasterCopyMonitorPage';
 import { ClientsPage } from '@/pages/ClientsPage';
 import { ExchangesPage } from '@/pages/ExchangesPage';
 import { LiveMonitorPage, OrdersTradesPage, OpenPositionsPage } from '@/pages/MonitorOrdersPositionsPage';
@@ -42,7 +42,7 @@ export function AppRoutes() {
         }
       >
         <Route index element={<DashboardPage />} />
-        <Route path="terminal" element={<MasterTerminalPage />} />
+        <Route path="copy-monitor" element={<MasterCopyMonitorPage />} />
         <Route path="clients" element={<ClientsPage />} />
         <Route path="exchanges" element={<ExchangesPage />} />
         <Route path="monitor" element={<LiveMonitorPage />} />

@@ -29,6 +29,10 @@ export function useTradingWebSocket() {
               queryClient.invalidateQueries({ queryKey: ['executions'] });
               queryClient.invalidateQueries({ queryKey: ['positions'] });
               queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+              queryClient.invalidateQueries({ queryKey: ['master-events'] });
+            } else if (msg.type === 'MASTER_EVENT_DETECTED' || msg.type === 'MASTER_CONNECTION_UPDATED') {
+              queryClient.invalidateQueries({ queryKey: ['master-connection'] });
+              queryClient.invalidateQueries({ queryKey: ['master-events'] });
             } else if (msg.type === 'EMERGENCY_STOP') {
               queryClient.invalidateQueries({ queryKey: ['dashboard'] });
               addToast({

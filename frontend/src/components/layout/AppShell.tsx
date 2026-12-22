@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
   LayoutDashboard,
-  Terminal,
+  Radio,
   Users,
   Link2,
   Activity,
@@ -38,7 +38,7 @@ interface NavItem {
 
 const NAV_ITEMS: NavItem[] = [
   { to: '/', label: 'Overview', icon: LayoutDashboard, roles: ['master_trader', 'client', 'platform_admin'] },
-  { to: '/terminal', label: 'Master Terminal', icon: Terminal, roles: ['master_trader'] },
+  { to: '/copy-monitor', label: 'Copy Monitor', icon: Radio, roles: ['master_trader', 'platform_admin'] },
   { to: '/clients', label: 'Client Accounts', icon: Users, roles: ['master_trader', 'client', 'platform_admin'] },
   { to: '/exchanges', label: 'Exchanges', icon: Link2, roles: ['master_trader', 'client', 'platform_admin'] },
   { to: '/monitor', label: 'Live Monitor', icon: Activity, roles: ['master_trader', 'platform_admin'] },

@@ -12,23 +12,44 @@ import (
 )
 
 type Job struct {
-	ID            string
-	MasterTradeID string
-	ClientID      string
-	ClientName    string
-	AccountID     string
-	ExchangeCode  string
-	Symbol        string
-	MarketType    string
-	Side          string
-	OrderType     string
-	ReduceOnly    bool
-	PositionID    string
-	Quantity      decimal.Decimal
-	LimitPrice    *decimal.Decimal
-	ClientOrderID string
-	Credentials   exchanges.Credentials
-	Status        Status
+	ID              string
+	OrganizationID  string
+	MasterTradeID   string
+	MasterEventID   string
+	ClientID        string
+	ClientName      string
+	AccountID       string
+	ExchangeCode    string
+	Symbol          string
+	MarketType      string
+	Side            string
+	OrderType       string
+	ReduceOnly      bool
+	PositionID      string
+	Quantity        decimal.Decimal
+	LimitPrice      *decimal.Decimal
+	ClientOrderID   string
+	ExchangeOrderID string
+	AttemptNumber   int
+	LeaseExpiresAt  *time.Time
+	Credentials     exchanges.Credentials
+	Status          Status
+}
+
+// AttemptRecord captures an exchange submission or reconciliation attempt for durable auditability.
+type AttemptRecord struct {
+	ExecutionJobID       string
+	OrganizationID       string
+	ClientAccountID      string
+	MasterEventID        string
+	ClientOrderID        string
+	AttemptNumber        int
+	RequestPayload       map[string]any
+	SubmittedAt          time.Time
+	ExchangeOrderID      string
+	ExchangeResponse     map[string]any
+	ErrorMessage         string
+	ReconciliationStatus string
 }
 
 type JobResult struct {
@@ -55,16 +76,17 @@ type JobResult struct {
 // WorkerPool executes isolated per-account jobs concurrently with bounded
 // global workers and per-exchange concurrency semaphores.
 type WorkerPool struct {
-	registry      *exchanges.Registry
-	logger        *slog.Logger
-	workerCount   int
-	perExchLimit  int
-	execTimeout   time.Duration
-	jobsCh        chan Job
-	exchMu        sync.Mutex
-	exchSem       map[string]chan struct{}
-	onResult      func(JobResult)
-	wg            sync.WaitGroup
+	registry     *exchanges.Registry
+	logger       *slog.Logger
+	workerCount  int
+	perExchLimit int
+	execTimeout  time.Duration
+	jobsCh       chan Job
+	exchMu       sync.Mutex
+	exchSem      map[string]chan struct{}
+	onResult     func(JobResult)
+	onAttempt    func(AttemptRecord)
+	wg           sync.WaitGroup
 }
 
 func NewWorkerPool(
@@ -84,6 +106,21 @@ func NewWorkerPool(
 		jobsCh:       make(chan Job, 512),
 		exchSem:      make(map[string]chan struct{}),
 		onResult:     onResult,
+	}
+}
+
+func (p *WorkerPool) SetAttemptRecorder(fn func(AttemptRecord)) {
+	p.exchMu.Lock()
+	defer p.exchMu.Unlock()
+	p.onAttempt = fn
+}
+
+func (p *WorkerPool) recordAttempt(rec AttemptRecord) {
+	p.exchMu.Lock()
+	fn := p.onAttempt
+	p.exchMu.Unlock()
+	if fn != nil {
+		fn(rec)
 	}
 }
 
@@ -160,6 +197,20 @@ func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobR
 		return res
 	}
 
+	// Guard: a worker must never submit after losing its lease
+	if job.LeaseExpiresAt != nil && time.Now().UTC().After(*job.LeaseExpiresAt) {
+		res.Status = StatusRECONCILIATION_REQUIRED
+		res.ErrorCode = "LEASE_EXPIRED"
+		res.ErrorMessage = "Worker lease expired before exchange submission"
+		res.WorkerLatencyMs = time.Since(workerStart).Milliseconds()
+		return res
+	}
+
+	// Guard: RECONCILIATION_REQUIRED jobs must NEVER blindly call PlaceOrder() again
+	if job.Status == StatusRECONCILIATION_REQUIRED || job.Status == StatusSUBMITTED {
+		return p.reconcileOnly(ctx, adapter, job, res, workerStart)
+	}
+
 	// Acquire per-exchange semaphore respecting context cancellation
 	sem := p.semaphoreFor(job.ExchangeCode)
 	select {
@@ -170,6 +221,23 @@ func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobR
 		res.ErrorCode = "CONTEXT_CANCELLED"
 		res.ErrorMessage = "Execution cancelled before exchange dispatch"
 		return res
+	}
+
+	attemptNum := job.AttemptNumber
+	if attemptNum <= 0 {
+		attemptNum = 1
+	}
+	reqPayload := map[string]any{
+		"clientOrderId": job.ClientOrderID,
+		"symbol":        job.Symbol,
+		"marketType":    job.MarketType,
+		"side":          job.Side,
+		"orderType":     job.OrderType,
+		"quantity":      job.Quantity.String(),
+		"reduceOnly":    job.ReduceOnly,
+	}
+	if job.LimitPrice != nil {
+		reqPayload["price"] = job.LimitPrice.String()
 	}
 
 	reqCtx, cancel := context.WithTimeout(ctx, p.execTimeout)
@@ -192,23 +260,19 @@ func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobR
 	if err != nil {
 		// Never blindly retry an uncertain timeout! Query exchange for reconciliation.
 		if errors.Is(err, exchanges.ErrTimeoutUnknown) {
-			recResp, recErr := adapter.GetOrderStatus(ctx, job.Credentials, job.Symbol, "", job.ClientOrderID)
-			if recErr == nil && recResp != nil {
-				res.ExchangeOrderID = recResp.ExchangeOrderID
-				res.FilledQuantity = recResp.FilledQty
-				res.AvgFillPrice = recResp.AvgFillPrice
-				res.FeeAmount = recResp.FeeAmount
-				res.Status = Status(recResp.Status)
-				now := time.Now().UTC()
-				res.FillTime = &now
-				res.WorkerLatencyMs = time.Since(workerStart).Milliseconds()
-				return res
-			}
-			res.Status = StatusRECONCILIATION_REQUIRED
-			res.ErrorCode = "TIMEOUT_RECONCILIATION_REQUIRED"
-			res.ErrorMessage = "Order submission timed out; state requires reconciliation"
-			res.WorkerLatencyMs = time.Since(workerStart).Milliseconds()
-			return res
+			p.recordAttempt(AttemptRecord{
+				ExecutionJobID:       job.ID,
+				OrganizationID:       job.OrganizationID,
+				ClientAccountID:      job.AccountID,
+				MasterEventID:        job.MasterEventID,
+				ClientOrderID:        job.ClientOrderID,
+				AttemptNumber:        attemptNum,
+				RequestPayload:       reqPayload,
+				SubmittedAt:          apiStart.UTC(),
+				ErrorMessage:         err.Error(),
+				ReconciliationStatus: "TIMEOUT_PENDING_RECONCILE",
+			})
+			return p.reconcileOnly(ctx, adapter, job, res, workerStart)
 		}
 
 		if errors.Is(err, exchanges.ErrOrderRejected) {
@@ -223,6 +287,18 @@ func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobR
 		}
 		res.ErrorMessage = err.Error()
 		res.WorkerLatencyMs = time.Since(workerStart).Milliseconds()
+		p.recordAttempt(AttemptRecord{
+			ExecutionJobID:       job.ID,
+			OrganizationID:       job.OrganizationID,
+			ClientAccountID:      job.AccountID,
+			MasterEventID:        job.MasterEventID,
+			ClientOrderID:        job.ClientOrderID,
+			AttemptNumber:        attemptNum,
+			RequestPayload:       reqPayload,
+			SubmittedAt:          apiStart.UTC(),
+			ErrorMessage:         err.Error(),
+			ReconciliationStatus: string(res.Status),
+		})
 		p.logger.Warn("execution_job_failed",
 			"worker_id", workerID,
 			"job_id", job.ID,
@@ -239,6 +315,49 @@ func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobR
 	res.FeeAmount = resp.FeeAmount
 	res.Status = Status(resp.Status)
 	res.FillTime = &now
+	res.WorkerLatencyMs = time.Since(workerStart).Milliseconds()
+	p.recordAttempt(AttemptRecord{
+		ExecutionJobID:  job.ID,
+		OrganizationID:  job.OrganizationID,
+		ClientAccountID: job.AccountID,
+		MasterEventID:   job.MasterEventID,
+		ClientOrderID:   job.ClientOrderID,
+		AttemptNumber:   attemptNum,
+		RequestPayload:  reqPayload,
+		SubmittedAt:     apiStart.UTC(),
+		ExchangeOrderID: resp.ExchangeOrderID,
+		ExchangeResponse: map[string]any{
+			"status":      resp.Status,
+			"filledQty":   resp.FilledQty.String(),
+			"avgPrice":    resp.AvgFillPrice.String(),
+			"feeAmount":   resp.FeeAmount.String(),
+			"ackLatency":  resp.AckLatencyMs,
+		},
+		ReconciliationStatus: "CONFIRMED",
+	})
+	return res
+}
+
+func (p *WorkerPool) reconcileOnly(ctx context.Context, adapter exchanges.ExchangeAdapter, job Job, res JobResult, workerStart time.Time) JobResult {
+	recResp, recErr := adapter.GetOrderStatus(ctx, job.Credentials, job.Symbol, job.ExchangeOrderID, job.ClientOrderID)
+	if recErr == nil && recResp != nil && recResp.Status != "" {
+		res.ExchangeOrderID = recResp.ExchangeOrderID
+		res.FilledQuantity = recResp.FilledQty
+		res.AvgFillPrice = recResp.AvgFillPrice
+		res.FeeAmount = recResp.FeeAmount
+		res.Status = Status(recResp.Status)
+		now := time.Now().UTC()
+		res.FillTime = &now
+		res.WorkerLatencyMs = time.Since(workerStart).Milliseconds()
+		return res
+	}
+	res.Status = StatusRECONCILIATION_REQUIRED
+	res.ErrorCode = "TIMEOUT_RECONCILIATION_REQUIRED"
+	if recErr != nil {
+		res.ErrorMessage = "Reconciliation lookup failed: " + recErr.Error()
+	} else {
+		res.ErrorMessage = "Order state ambiguous; awaiting exchange reconciliation"
+	}
 	res.WorkerLatencyMs = time.Since(workerStart).Milliseconds()
 	return res
 }

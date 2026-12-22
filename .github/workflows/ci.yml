@@ -36,11 +36,36 @@ jobs:
         with:
           go-version: "1.23"
           cache-dependency-path: backend/go.sum
-      - run: gofmt -l .
+      - run: test -z "$(gofmt -l .)"
       - run: go vet ./...
       - run: go test -race -v ./...
       - run: go build -o /tmp/api ./cmd/api
       - run: go build -o /tmp/worker ./cmd/worker
+
+  database-migrations:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:15-alpine
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: ci_password
+          POSTGRES_DB: postgres
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: Apply Supabase/PostgreSQL migrations 001-008
+        run: |
+          for f in supabase/migrations/*.sql; do
+            echo "Applying $f..."
+            PGPASSWORD=ci_password psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f "$f"
+          done
 
   security-and-docker:
     runs-on: ubuntu-latest

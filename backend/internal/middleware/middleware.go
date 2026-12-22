@@ -213,6 +213,9 @@ func VerifyToken(cfg *config.Config, tokenStr string) (*AuthClaims, error) {
 	if claims.UserID == "" || claims.OrgID == "" || claims.Role == "" {
 		return nil, errors.New("missing required identity claims")
 	}
+	if claims.Role != "master_trader" && claims.Role != "client" && claims.Role != "platform_admin" {
+		return nil, errors.New("invalid role claim")
+	}
 	return claims, nil
 }
 

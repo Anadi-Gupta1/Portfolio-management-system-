@@ -114,9 +114,106 @@ export interface ExchangeInfo {
   docs_url: string;
 }
 
+export interface MasterConnectionState {
+  connection_id?: string;
+  exchange_code: string;
+  connection_status: 'DISCONNECTED' | 'CONNECTED' | 'ERROR' | 'REVOKED';
+  api_key_masked: string;
+  permission_status: string;
+  withdrawal_disabled: boolean;
+  replication_policy: 'ON_FILL' | 'ON_ACCEPT';
+  auto_copy_enabled: boolean;
+  last_sync_at?: string;
+  last_event_at?: string;
+  last_error?: string;
+  listener: {
+    ws_status: string;
+    reconnect_count: number;
+    last_cursor: string;
+    last_heartbeat?: string;
+    last_error?: string;
+  };
+}
+
+export interface MasterDetectedEventRecord {
+  event_id: string;
+  dedup_key: string;
+  exchange_code: string;
+  exchange_order_id: string;
+  symbol: string;
+  market_type: string;
+  side: string;
+  order_type: string;
+  reduce_only: boolean;
+  order_status: string;
+  total_qty: string;
+  filled_qty: string;
+  delta_copy_qty: string;
+  avg_fill_price: string;
+  source_channel: string;
+  detected_at: string;
+  master_trade_id?: string;
+  eligible_count: number;
+  ineligible_count: number;
+  copy_status: string;
+}
+
 export const tradingApi = {
   getDashboard: () => apiRequest<DashboardMetrics>('/dashboard'),
+  getMasterConnection: () => apiRequest<MasterConnectionState>('/master/connection'),
+  connectMasterExchange: (payload: {
+    exchange_code: 'shark';
+    api_key: string;
+    api_secret: string;
+    replication_policy: 'ON_FILL' | 'ON_ACCEPT';
+  }) =>
+    apiRequest<MasterConnectionState>('/master/connection', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  testMasterConnection: () =>
+    apiRequest<MasterConnectionState>('/master/connection/test', { method: 'POST' }),
+  revokeMasterConnection: () =>
+    apiRequest<MasterConnectionState>('/master/connection/revoke', { method: 'POST' }),
+  setMasterAutomation: (auto_copy_enabled: boolean, replication_policy: 'ON_FILL' | 'ON_ACCEPT') =>
+    apiRequest<MasterConnectionState>('/master/automation', {
+      method: 'POST',
+      body: JSON.stringify({ auto_copy_enabled, replication_policy }),
+    }),
+  reconcileMaster: () =>
+    apiRequest<{ new_events_detected: number }>('/master/reconcile', { method: 'POST' }),
+  getMasterEvents: () => apiRequest<MasterDetectedEventRecord[]>('/master/events'),
   getAccounts: () => apiRequest<ClientAccount[]>('/accounts'),
+  createClient: (payload: {
+    client_code: string;
+    display_name: string;
+    email: string;
+    phone_e164?: string;
+    exchange_code: 'shark' | 'binance' | 'bybit' | 'okx';
+    account_label: string;
+    sizing_mode: 'FIXED_QUANTITY' | 'MASTER_MULTIPLIER' | 'ALLOCATION_PERCENTAGE';
+    master_multiplier: string;
+    max_qty_per_trade: string;
+    max_order_value_usdt: string;
+    max_daily_loss_usdt: string;
+    max_leverage: number;
+  }) =>
+    apiRequest<ClientAccount>('/clients', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  connectAccountAPI: (
+    accountId: string,
+    payload: { exchange_code: string; api_key: string; api_secret: string; passphrase?: string },
+  ) =>
+    apiRequest<ClientAccount>(`/accounts/${accountId}/connect`, {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+  revokeAccountAPI: (accountId: string) =>
+    apiRequest<{ account_id: string }>(`/accounts/${accountId}/revoke`, {
+      method: 'POST',
+    }),
   toggleAutomation: (accountId: string, enabled: boolean) =>
     apiRequest<ClientAccount>(`/accounts/${accountId}/toggle-automation`, {
       method: 'POST',
@@ -128,19 +225,6 @@ export const tradingApi = {
       method: 'POST',
       body: JSON.stringify({ paused }),
     }),
-  previewTrade: (payload: Record<string, unknown>) =>
-    apiRequest<AccountPreview[]>('/trading/preview', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
-  executeTrade: (payload: Record<string, unknown>) =>
-    apiRequest<{ master_trade_id: string; eligible_count: number; ineligible_count: number; jobs: ExecutionJobResult[] }>(
-      '/trading/execute',
-      {
-        method: 'POST',
-        body: JSON.stringify(payload),
-      },
-    ),
   emergencyStop: (active: boolean, reason: string) =>
     apiRequest<{ active: boolean }>('/trading/emergency-stop', {
       method: 'POST',

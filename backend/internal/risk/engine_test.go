@@ -95,3 +95,66 @@ func TestValidate_WithdrawalEnabledRejected(t *testing.T) {
 		t.Fatal("expected unsafe API key with withdrawal enabled to be rejected")
 	}
 }
+
+func TestValidate_EnforcesAllClientPermissionsAndLimitPrice(t *testing.T) {
+	// 1. CopyBuy disabled blocks BUY
+	a := baseAccount()
+	a.CopyBuy = false
+	res := risk.Validate(baseGlobal(), a, baseLimits(), risk.OrderCheckInput{
+		ExchangeCode: "shark", Symbol: "BTC/USDT", MarketType: "SPOT", Side: "BUY", OrderType: "MARKET",
+		Quantity: decimal.NewFromFloat(0.05), ReferencePrice: decimal.NewFromFloat(90000),
+	})
+	if res.Passed {
+		t.Fatal("expected CopyBuy=false to block BUY")
+	}
+
+	// 2. CopySell disabled blocks SELL, CopyExit disabled blocks ReduceOnly
+	a = baseAccount()
+	a.CopySell = false
+	res = risk.Validate(baseGlobal(), a, baseLimits(), risk.OrderCheckInput{
+		ExchangeCode: "shark", Symbol: "BTC/USDT", MarketType: "FUTURES", Side: "SELL", OrderType: "MARKET",
+		Quantity: decimal.NewFromFloat(0.05), ReferencePrice: decimal.NewFromFloat(90000),
+	})
+	if res.Passed {
+		t.Fatal("expected CopySell=false to block non-reduce-only SELL")
+	}
+
+	a = baseAccount()
+	a.CopyExit = false
+	res = risk.Validate(baseGlobal(), a, baseLimits(), risk.OrderCheckInput{
+		ExchangeCode: "shark", Symbol: "BTC/USDT", MarketType: "FUTURES", Side: "SELL", OrderType: "MARKET", ReduceOnly: true,
+		Quantity: decimal.NewFromFloat(0.05), ReferencePrice: decimal.NewFromFloat(90000),
+	})
+	if res.Passed {
+		t.Fatal("expected CopyExit=false to block reduce-only exit")
+	}
+
+	// 3. AllowSpot=false blocks SPOT
+	a = baseAccount()
+	a.AllowSpot = false
+	res = risk.Validate(baseGlobal(), a, baseLimits(), risk.OrderCheckInput{
+		ExchangeCode: "shark", Symbol: "BTC/USDT", MarketType: "SPOT", Side: "BUY", OrderType: "MARKET",
+		Quantity: decimal.NewFromFloat(0.05), ReferencePrice: decimal.NewFromFloat(90000),
+	})
+	if res.Passed {
+		t.Fatal("expected AllowSpot=false to block SPOT order")
+	}
+
+	// 4. Disallowed symbol rejected even on reduce-only or normal order
+	res = risk.Validate(baseGlobal(), baseAccount(), baseLimits(), risk.OrderCheckInput{
+		ExchangeCode: "shark", Symbol: "DOGE/USDT", MarketType: "SPOT", Side: "BUY", OrderType: "MARKET",
+		Quantity: decimal.NewFromFloat(10), ReferencePrice: decimal.NewFromFloat(0.2),
+	})
+	if res.Passed {
+		t.Fatal("expected disallowed symbol DOGE/USDT to be rejected")
+	}
+
+	// 5. LIMIT order without price rejected
+	res = risk.Validate(baseGlobal(), baseAccount(), baseLimits(), risk.OrderCheckInput{
+		ExchangeCode: "shark", Symbol: "BTC/USDT", MarketType: "SPOT", Side: "BUY", OrderType: "LIMIT",
+		Quantity: decimal.NewFromFloat(0.05), ReferencePrice: decimal.NewFromFloat(90000),
+	})
+	if res.Passed {
+		t.Fatal("expected LIMIT order without LimitPrice to be rejected")
+	}
+}

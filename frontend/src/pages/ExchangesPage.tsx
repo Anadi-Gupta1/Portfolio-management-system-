@@ -13,8 +13,17 @@ export const ExchangesPage: React.FC = () => {
 
   const [exchanges, setExchanges] = useState(INITIAL_DEMO_EXCHANGES);
   const [connectOpen, setConnectOpen] = useState(false);
+  const [selectedAccountId, setSelectedAccountId] = useState('');
   const [apiKey, setApiKey] = useState('');
   const [apiSecret, setApiSecret] = useState('');
+  const [passphrase, setPassphrase] = useState('');
+  const [connectError, setConnectError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  const { data: accounts = [] } = useQuery({
+    queryKey: ['accounts'],
+    queryFn: () => (isDemoToken ? Promise.resolve([]) : tradingApi.getAccounts()),
+  });
 
   const { data: fetchedExchanges = [] } = useQuery({
     queryKey: ['exchanges'],
@@ -38,21 +47,45 @@ export const ExchangesPage: React.FC = () => {
     }
   };
 
-  const handleSaveCredentials = (e: React.FormEvent) => {
+  const handleSaveCredentials = async (e: React.FormEvent) => {
     e.preventDefault();
+    setConnectError(null);
     if (!apiKey.trim() || !apiSecret.trim()) {
-      addToast({ title: 'API Key and Secret are required', variant: 'error' });
+      setConnectError('API Key and API Secret are required.');
       return;
     }
-    // Never retain or display secret after submission
-    setApiKey('');
-    setApiSecret('');
-    setConnectOpen(false);
-    addToast({
-      title: 'API Credentials Encrypted & Saved',
-      description: 'Withdrawal permissions verified disabled. Secret is masked and never displayed again.',
-      variant: 'success',
-    });
+    if (isDemoToken) {
+      setConnectError('Real exchange authentication is disabled in DEMO mode. Connect to the live Go backend to validate and encrypt credentials.');
+      return;
+    }
+    const targetAcct = accounts.find((a) => a.id === selectedAccountId) || accounts[0];
+    if (!targetAcct) {
+      setConnectError('Create a client account first before connecting exchange API credentials.');
+      return;
+    }
+    setSubmitting(true);
+    try {
+      await tradingApi.connectAccountAPI(targetAcct.id, {
+        exchange_code: targetAcct.exchange_code,
+        api_key: apiKey,
+        api_secret: apiSecret,
+        passphrase: passphrase || undefined,
+      });
+      setApiKey('');
+      setApiSecret('');
+      setPassphrase('');
+      setConnectOpen(false);
+      queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      addToast({
+        title: 'API Credentials Validated & Encrypted',
+        description: `Verified against ${targetAcct.exchange_code.toUpperCase()} with withdrawals disabled.`,
+        variant: 'success',
+      });
+    } catch (err) {
+      setConnectError(err instanceof Error ? err.message : 'Exchange authentication failed.');
+    } finally {
+      setSubmitting(false);
+    }
   };
 
   return (
@@ -120,19 +153,44 @@ export const ExchangesPage: React.FC = () => {
             <CardContent>
               <form onSubmit={handleSaveCredentials} className="space-y-3">
                 <p className="text-xs text-muted-foreground">
-                  Never enter your exchange login password. Provide an API key with Read + Trade permissions only (Withdrawals disabled).
+                  Never enter your exchange login password. Provide an API key with Read + Trade permissions only (Withdrawals disabled). Credentials are verified against the exchange server-side before saving.
                 </p>
+                {connectError && (
+                  <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-500" role="alert">
+                    {connectError}
+                  </div>
+                )}
+                {!isDemoToken && accounts.length > 0 && (
+                  <div>
+                    <label className="mb-1 block text-xs font-medium">Target Account</label>
+                    <select
+                      value={selectedAccountId || accounts[0]?.id || ''}
+                      onChange={(e) => setSelectedAccountId(e.target.value)}
+                      className="h-9 w-full rounded-lg border border-border bg-background px-3 text-xs"
+                    >
+                      {accounts.map((a) => (
+                        <option key={a.id} value={a.id}>
+                          {a.client_name} ({a.exchange_code.toUpperCase()})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                )}
                 <div>
                   <label className="mb-1 block text-xs font-medium">API Key</label>
-                  <Input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="shrk_..." />
+                  <Input value={apiKey} onChange={(e) => setApiKey(e.target.value)} placeholder="Exchange API Key" />
                 </div>
                 <div>
                   <label className="mb-1 block text-xs font-medium">API Secret</label>
                   <Input type="password" value={apiSecret} onChange={(e) => setApiSecret(e.target.value)} placeholder="••••••••" />
                 </div>
+                <div>
+                  <label className="mb-1 block text-xs font-medium">Passphrase (OKX only)</label>
+                  <Input type="password" value={passphrase} onChange={(e) => setPassphrase(e.target.value)} placeholder="Optional" />
+                </div>
                 <div className="flex justify-end gap-2 pt-2">
                   <Button type="button" variant="outline" onClick={() => setConnectOpen(false)}>Cancel</Button>
-                  <Button type="submit">Encrypt & Connect</Button>
+                  <Button type="submit" disabled={submitting}>{submitting ? 'Validating...' : 'Validate & Connect'}</Button>
                 </div>
               </form>
             </CardContent>

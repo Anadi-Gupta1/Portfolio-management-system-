@@ -11,6 +11,7 @@ import (
 	"github.com/trading-platform/backend/internal/database"
 	"github.com/trading-platform/backend/internal/exchanges"
 	"github.com/trading-platform/backend/internal/health"
+	"github.com/trading-platform/backend/internal/listener"
 	"github.com/trading-platform/backend/internal/middleware"
 	"github.com/trading-platform/backend/internal/notifications"
 	"github.com/trading-platform/backend/internal/response"
@@ -53,8 +54,13 @@ func NewRouter(
 		v1.GET("/health/live", healthH.Live)
 		v1.GET("/health/ready", healthH.Ready)
 
-		// Auth endpoint: issues signed JWT in DEMO/dev mode; in production Supabase Auth issues JWTs
+		// Auth endpoint: strictly disabled in production and LIVE mode (Supabase Auth issues/verifies JWTs).
+		// Only available in local DEMO mode for non-privileged demo sessions; never accepts platform_admin.
 		v1.POST("/auth/login", func(c *gin.Context) {
+			if cfg.AppEnv == "production" || cfg.TradingMode == config.ModeLive {
+				response.Error(c, http.StatusForbidden, "AUTH_DISABLED", "Local login is disabled in production/LIVE; authenticate via Supabase Auth")
+				return
+			}
 			var req struct {
 				Email    string `json:"email" binding:"required,email"`
 				Password string `json:"password" binding:"required"`
@@ -64,21 +70,20 @@ func NewRouter(
 				response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Valid email and password are required")
 				return
 			}
-			if cfg.AppEnv == "production" && cfg.SupabaseJWTSecret == "" {
+			if cfg.SupabaseJWTSecret == "" {
 				response.Error(c, http.StatusServiceUnavailable, "AUTH_UNCONFIGURED", "Authentication service unavailable")
 				return
 			}
-			role := req.Role
-			if role != "master_trader" && role != "client" && role != "platform_admin" {
-				role = "master_trader"
-			}
+			// Never accept platform_admin or arbitrary privileged roles from client input
+			role := "master_trader"
 			clientID := ""
-			if role == "client" {
+			if req.Role == "client" {
+				role = "client"
 				clientID = "client-01"
 			}
 			now := time.Now().UTC()
 			claims := middleware.AuthClaims{
-				UserID:   "user-" + role,
+				UserID:   "demo-" + role,
 				OrgID:    "org-default",
 				Role:     role,
 				ClientID: clientID,
@@ -170,6 +175,62 @@ func NewRouter(
 				response.OK(c, "Client accounts retrieved", accts)
 			})
 
+			protected.POST("/clients", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				var req trading.AddClientRequest
+				if err := c.ShouldBindJSON(&req); err != nil {
+					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Invalid client onboarding payload")
+					return
+				}
+				acct, err := tradingSvc.CreateClient(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					req,
+				)
+				if err != nil {
+					response.Error(c, http.StatusBadRequest, "CLIENT_CREATE_FAILED", err.Error())
+					return
+				}
+				response.Created(c, "Client account created — awaiting API credential validation", acct)
+			})
+
+			protected.POST("/accounts/:id/connect", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				var req trading.ConnectAPIRequest
+				if err := c.ShouldBindJSON(&req); err != nil {
+					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Exchange code, API key, and API secret are required")
+					return
+				}
+				acct, err := tradingSvc.ConnectClientAPI(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					c.Param("id"),
+					req,
+				)
+				if err != nil {
+					response.Error(c, http.StatusBadRequest, "API_VALIDATION_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "Exchange credentials validated, encrypted, and connected", acct)
+			})
+
+			protected.POST("/accounts/:id/revoke", func(c *gin.Context) {
+				if err := tradingSvc.RevokeClientAPI(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					c.GetString(middleware.ContextClientIDKey),
+					c.Param("id"),
+				); err != nil {
+					response.Error(c, http.StatusForbidden, "REVOKE_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "API credentials revoked and automated trading disabled", gin.H{"account_id": c.Param("id")})
+			})
+
 			protected.POST("/accounts/:id/toggle-automation", func(c *gin.Context) {
 				var req struct {
 					Enabled bool `json:"enabled"`
@@ -198,7 +259,7 @@ func NewRouter(
 					{
 						"code":           "shark",
 						"name":           "Shark Exchange",
-						"adapter_status": "VERIFIED",
+						"adapter_status": "IMPLEMENTED",
 						"is_enabled":     true,
 						"is_paused":      registry.IsPaused("shark"),
 						"docs_url":       "https://docs.sharkexchange.in/",
@@ -206,26 +267,26 @@ func NewRouter(
 					{
 						"code":           "binance",
 						"name":           "Binance",
-						"adapter_status": "PREPARED_UNVERIFIED",
-						"is_enabled":     false,
-						"is_paused":      true,
-						"docs_url":       "https://developers.binance.com/",
+						"adapter_status": "IMPLEMENTED_SPOT",
+						"is_enabled":     true,
+						"is_paused":      registry.IsPaused("binance"),
+						"docs_url":       "https://developers.binance.com/docs/binance-spot-api-docs/rest-api",
 					},
 					{
 						"code":           "bybit",
 						"name":           "Bybit",
-						"adapter_status": "PREPARED_UNVERIFIED",
-						"is_enabled":     false,
-						"is_paused":      true,
-						"docs_url":       "https://bybit-exchange.github.io/docs/",
+						"adapter_status": "IMPLEMENTED_V5",
+						"is_enabled":     true,
+						"is_paused":      registry.IsPaused("bybit"),
+						"docs_url":       "https://bybit-exchange.github.io/docs/v5/intro",
 					},
 					{
 						"code":           "okx",
 						"name":           "OKX",
-						"adapter_status": "PREPARED_UNVERIFIED",
-						"is_enabled":     false,
-						"is_paused":      true,
-						"docs_url":       "https://www.okx.com/docs-v5/",
+						"adapter_status": "IMPLEMENTED_V5",
+						"is_enabled":     true,
+						"is_paused":      registry.IsPaused("okx"),
+						"docs_url":       "https://www.okx.com/docs-v5/en/",
 					},
 				})
 			})
@@ -242,27 +303,18 @@ func NewRouter(
 				response.OK(c, "Exchange pause state updated", gin.H{"code": c.Param("code"), "paused": req.Paused})
 			})
 
-			protected.POST("/trading/preview", middleware.RequireRole("master_trader"), func(c *gin.Context) {
-				var req trading.MasterCommandRequest
-				if err := c.ShouldBindJSON(&req); err != nil {
-					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Invalid trade preview request")
-					return
-				}
-				previews, err := tradingSvc.PreviewOrder(c.Request.Context(), c.GetString(middleware.ContextOrgIDKey), req)
-				if err != nil {
-					response.Error(c, http.StatusBadRequest, "PREVIEW_FAILED", err.Error())
-					return
-				}
-				response.OK(c, "Execution preview computed", previews)
+			// Master SharkExchange Connection & Automatic Copy Listener Endpoints
+			protected.GET("/master/connection", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				response.OK(c, "Master exchange connection status", tradingSvc.GetMasterStatus(c.GetString(middleware.ContextOrgIDKey)))
 			})
 
-			protected.POST("/trading/execute", middleware.RequireRole("master_trader"), func(c *gin.Context) {
-				var req trading.MasterCommandRequest
+			protected.POST("/master/connection", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				var req trading.ConnectMasterRequest
 				if err := c.ShouldBindJSON(&req); err != nil {
-					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Invalid master trade command")
+					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "SharkExchange API key and secret are required")
 					return
 				}
-				resp, err := tradingSvc.ExecuteMasterOrder(
+				st, err := tradingSvc.ConnectMasterExchange(
 					c.Request.Context(),
 					c.GetString(middleware.ContextOrgIDKey),
 					c.GetString(middleware.ContextUserIDKey),
@@ -270,10 +322,104 @@ func NewRouter(
 					req,
 				)
 				if err != nil {
-					response.Error(c, http.StatusBadRequest, "EXECUTION_ERROR", err.Error())
+					response.Error(c, http.StatusBadRequest, "MASTER_AUTH_FAILED", err.Error())
 					return
 				}
-				response.Accepted(c, "Master trade dispatched to parallel execution pool", resp)
+				response.OK(c, "Master SharkExchange API authenticated, encrypted, and listener started", st)
+			})
+
+			protected.POST("/master/connection/test", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				st, err := tradingSvc.TestMasterConnection(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+				)
+				if err != nil {
+					response.Error(c, http.StatusBadRequest, "MASTER_TEST_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "Master SharkExchange API connection verified", st)
+			})
+
+			protected.POST("/master/connection/revoke", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				st, err := tradingSvc.RevokeMasterExchange(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+				)
+				if err != nil {
+					response.Error(c, http.StatusInternalServerError, "REVOKE_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "Master SharkExchange API revoked and listener stopped", st)
+			})
+
+			protected.POST("/master/automation", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				var req struct {
+					AutoCopyEnabled   bool                       `json:"auto_copy_enabled"`
+					ReplicationPolicy listener.ReplicationPolicy `json:"replication_policy"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Invalid automation payload")
+					return
+				}
+				st, err := tradingSvc.SetMasterAutomation(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					req.AutoCopyEnabled,
+					req.ReplicationPolicy,
+				)
+				if err != nil {
+					response.Error(c, http.StatusBadRequest, "MASTER_AUTOMATION_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "Master copy automation updated", st)
+			})
+
+			protected.POST("/master/reconcile", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				count, err := tradingSvc.TriggerMasterReconcile(c.Request.Context(), c.GetString(middleware.ContextOrgIDKey))
+				if err != nil {
+					response.Error(c, http.StatusBadRequest, "RECONCILE_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "Master REST reconciliation completed", gin.H{"new_events_detected": count})
+			})
+
+			protected.GET("/master/events", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				response.OK(c, "Detected Master SharkExchange events", tradingSvc.ListMasterEvents(c.GetString(middleware.ContextOrgIDKey)))
+			})
+
+			protected.GET("/master/positions", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				response.OK(c, "Master SharkExchange positions", tradingSvc.ListMasterPositions(c.GetString(middleware.ContextOrgIDKey)))
+			})
+
+			protected.POST("/accounts/:id/verify-permissions", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				var req struct {
+					PermissionStatus   string `json:"permission_status" binding:"required"`
+					WithdrawalDisabled bool   `json:"withdrawal_disabled"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "permission_status is required")
+					return
+				}
+				acct, err := tradingSvc.VerifyClientPermissions(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					c.Param("id"),
+					req.PermissionStatus,
+					req.WithdrawalDisabled,
+				)
+				if err != nil {
+					response.Error(c, http.StatusBadRequest, "PERMISSION_VERIFY_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "Client permissions verified", acct)
 			})
 
 			protected.POST("/trading/emergency-stop", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {

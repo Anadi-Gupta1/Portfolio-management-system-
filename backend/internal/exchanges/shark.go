@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -18,21 +19,32 @@ import (
 	"github.com/shopspring/decimal"
 )
 
-// SharkAdapter integrates with Shark Exchange REST API (https://docs.sharkexchange.in/).
-// Only officially documented endpoints (/v1/order/place-order, /v1/order/open-orders,
-// /v1/order/order-history, /v1/order/delete-order) and HMAC-SHA256 header signing are used.
+// SharkAdapter integrates with the official Shark Exchange REST API (https://docs.sharkexchange.in/).
+// Authentication per official docs:
+//   - Headers: `api-key`, `signature`, and `Content-Type: application/json` (for POST)
+//   - GET requests: `timestamp` included in query parameters; HMAC-SHA256 hex digest computed over exact query string
+//   - POST requests: `timestamp` included in compact JSON request body; HMAC-SHA256 hex digest computed over exact JSON body
 type SharkAdapter struct {
 	baseURL    string
+	wsURL      string
 	httpClient *http.Client
+	nowFn      func() time.Time
 }
 
 func NewSharkAdapter(baseURL string, timeout time.Duration) *SharkAdapter {
 	return &SharkAdapter{
 		baseURL: strings.TrimRight(baseURL, "/"),
+		wsURL:   "wss://fawss-uds.sharkexchange.in/auth-stream",
 		httpClient: &http.Client{
 			Timeout: timeout,
 		},
+		nowFn: func() time.Time { return time.Now().UTC() },
 	}
+}
+
+// SetClockForTesting overrides timestamp generation for deterministic signature tests.
+func (s *SharkAdapter) SetClockForTesting(fn func() time.Time) {
+	s.nowFn = fn
 }
 
 func (s *SharkAdapter) Code() string { return "shark" }
@@ -52,36 +64,65 @@ func (s *SharkAdapter) Capabilities() Capabilities {
 	}
 }
 
-func (s *SharkAdapter) signRequest(secret, timestamp, method, path, payload string) string {
-	message := timestamp + strings.ToUpper(method) + path + payload
+func computeHMACSHA256Hex(secret, data string) string {
 	mac := hmac.New(sha256.New, []byte(secret))
-	mac.Write([]byte(message))
+	mac.Write([]byte(data))
 	return hex.EncodeToString(mac.Sum(nil))
 }
 
-func (s *SharkAdapter) doSignedRequest(ctx context.Context, creds Credentials, method, path string, body any) ([]byte, int, error) {
-	var bodyBytes []byte
-	var err error
-	if body != nil {
-		bodyBytes, err = json.Marshal(body)
-		if err != nil {
-			return nil, 0, err
-		}
+func (s *SharkAdapter) doSignedGET(ctx context.Context, creds Credentials, path string, params url.Values) ([]byte, int, error) {
+	if params == nil {
+		params = url.Values{}
 	}
+	params.Set("timestamp", strconv.FormatInt(s.nowFn().UnixMilli(), 10))
+	queryStr := params.Encode()
+	sig := computeHMACSHA256Hex(creds.APISecret, queryStr)
+
+	fullURL := s.baseURL + path + "?" + queryStr
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, fullURL, nil)
+	if err != nil {
+		return nil, 0, err
+	}
+	req.Header.Set("api-key", creds.APIKey)
+	req.Header.Set("signature", sig)
+
+	return s.execHTTP(req)
+}
+
+func (s *SharkAdapter) doSignedPOST(ctx context.Context, creds Credentials, path string, payload map[string]any) ([]byte, int, error) {
+	return s.doSignedJSON(ctx, http.MethodPost, creds, path, payload)
+}
+
+func (s *SharkAdapter) doSignedPUT(ctx context.Context, creds Credentials, path string, payload map[string]any) ([]byte, int, error) {
+	return s.doSignedJSON(ctx, http.MethodPut, creds, path, payload)
+}
+
+func (s *SharkAdapter) doSignedJSON(ctx context.Context, method string, creds Credentials, path string, payload map[string]any) ([]byte, int, error) {
+	if payload == nil {
+		payload = make(map[string]any)
+	}
+	// Official SharkExchange docs: timestamp: Date.now().toString()
+	payload["timestamp"] = strconv.FormatInt(s.nowFn().UnixMilli(), 10)
+
+	// json.Marshal produces compact JSON without extra whitespace (equivalent to separators=(',', ':'))
+	bodyBytes, err := json.Marshal(payload)
+	if err != nil {
+		return nil, 0, err
+	}
+	sig := computeHMACSHA256Hex(creds.APISecret, string(bodyBytes))
 
 	req, err := http.NewRequestWithContext(ctx, method, s.baseURL+path, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return nil, 0, err
 	}
-
-	ts := strconv.FormatInt(time.Now().UTC().UnixMilli(), 10)
-	sig := s.signRequest(creds.APISecret, ts, method, path, string(bodyBytes))
-
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("X-API-Key", creds.APIKey)
-	req.Header.Set("X-Timestamp", ts)
-	req.Header.Set("X-Signature", sig)
+	req.Header.Set("api-key", creds.APIKey)
+	req.Header.Set("signature", sig)
 
+	return s.execHTTP(req)
+}
+
+func (s *SharkAdapter) execHTTP(req *http.Request) ([]byte, int, error) {
 	resp, err := s.httpClient.Do(req)
 	if err != nil {
 		if errors.Is(err, context.DeadlineExceeded) {
@@ -91,7 +132,7 @@ func (s *SharkAdapter) doSignedRequest(ctx context.Context, creds Credentials, m
 	}
 	defer resp.Body.Close()
 
-	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	respBytes, err := io.ReadAll(io.LimitReader(resp.Body, 2<<20))
 	if err != nil {
 		return nil, resp.StatusCode, err
 	}
@@ -105,23 +146,230 @@ func (s *SharkAdapter) doSignedRequest(ctx context.Context, creds Credentials, m
 	return respBytes, resp.StatusCode, nil
 }
 
+// ValidateMasterReadCredentials verifies a Master Trader API key using read-only endpoints only,
+// returning READ_ONLY so trading/withdrawal permissions are never required for the master listener.
+func (s *SharkAdapter) ValidateMasterReadCredentials(ctx context.Context, creds Credentials) (string, bool, error) {
+	if creds.APIKey == "" || creds.APISecret == "" {
+		return "INVALID", false, ErrAuthFailed
+	}
+	_, status, err := s.doSignedGET(ctx, creds, "/v1/order/open-orders", nil)
+	if err != nil {
+		return "INVALID", false, err
+	}
+	if status >= 400 {
+		return "INVALID", false, fmt.Errorf("shark master credential check failed with HTTP %d", status)
+	}
+	return "READ_ONLY", true, nil
+}
+
+// CreateListenKey calls POST /v1/retail/listen-key with timestamp in the signed JSON body
+// to obtain a listenKey for SharkExchange's authenticated Socket.IO /auth-stream/{listenKey} feed.
+func (s *SharkAdapter) CreateListenKey(ctx context.Context, creds Credentials) (string, error) {
+	raw, status, err := s.doSignedPOST(ctx, creds, "/v1/retail/listen-key", map[string]any{})
+	if err != nil {
+		return "", err
+	}
+	if status >= 400 {
+		return "", fmt.Errorf("shark create listen-key failed: HTTP %d", status)
+	}
+	var parsed struct {
+		ListenKey string `json:"listenkey"`
+		AltKey    string `json:"listenKey"`
+		Data      struct {
+			ListenKey string `json:"listenkey"`
+			AltKey    string `json:"listenKey"`
+		} `json:"data"`
+	}
+	if err := json.Unmarshal(raw, &parsed); err != nil {
+		return "", fmt.Errorf("decode shark listen-key: %w", err)
+	}
+	for _, k := range []string{parsed.ListenKey, parsed.AltKey, parsed.Data.ListenKey, parsed.Data.AltKey} {
+		if k != "" {
+			return k, nil
+		}
+	}
+	return "", fmt.Errorf("shark listen-key missing in response")
+}
+
+// RenewListenKey calls PUT /v1/retail/listen-key to keep the authenticated stream alive
+// (SharkExchange requires listenKey renewal at least once per hour).
+func (s *SharkAdapter) RenewListenKey(ctx context.Context, creds Credentials, listenKey string) error {
+	payload := map[string]any{}
+	if listenKey != "" {
+		payload["listenKey"] = listenKey
+	}
+	_, status, err := s.doSignedPUT(ctx, creds, "/v1/retail/listen-key", payload)
+	if err != nil {
+		return err
+	}
+	if status >= 400 {
+		return fmt.Errorf("shark renew listen-key failed: HTTP %d", status)
+	}
+	return nil
+}
+
+// SharkOrderSnapshot represents a normalized order retrieved via REST reconciliation
+// (/v1/order/open-orders or /v1/order/order-history).
+type SharkOrderSnapshot struct {
+	OrderID     string
+	ClientOrdID string
+	Symbol      string
+	MarketType  string // SPOT | FUTURES
+	Side        string // BUY | SELL
+	OrderType   string // MARKET | LIMIT
+	LimitPrice  *decimal.Decimal
+	ReduceOnly  bool
+	Status      string
+	Quantity    decimal.Decimal
+	FilledQty   decimal.Decimal
+	AvgPrice    decimal.Decimal
+	UpdatedAt   time.Time
+}
+
+func (s *SharkAdapter) GetOrderHistorySnapshots(ctx context.Context, creds Credentials, limit int) ([]SharkOrderSnapshot, error) {
+	if limit <= 0 {
+		limit = 50
+	}
+	params := url.Values{}
+	params.Set("pageSize", strconv.Itoa(limit))
+	raw, status, err := s.doSignedGET(ctx, creds, "/v1/order/order-history", params)
+	if err != nil {
+		return nil, err
+	}
+	if status >= 400 {
+		return nil, fmt.Errorf("shark order-history failed: HTTP %d", status)
+	}
+	return parseSharkOrderSnapshots(raw)
+}
+
+func (s *SharkAdapter) GetOpenOrderSnapshots(ctx context.Context, creds Credentials) ([]SharkOrderSnapshot, error) {
+	raw, status, err := s.doSignedGET(ctx, creds, "/v1/order/open-orders", nil)
+	if err != nil {
+		return nil, err
+	}
+	if status >= 400 {
+		return nil, fmt.Errorf("shark open-orders failed: HTTP %d", status)
+	}
+	return parseSharkOrderSnapshots(raw)
+}
+
+func parseSharkOrderSnapshots(raw []byte) ([]SharkOrderSnapshot, error) {
+	type rawOrder struct {
+		OrderID       string `json:"orderId"`
+		ClientOrderID string `json:"clientOrderId"`
+		Symbol        string `json:"symbol"`
+		MarketType    string `json:"marketType"`
+		ProductType   string `json:"productType"`
+		Side          string `json:"side"`
+		Type          string `json:"type"`
+		PlaceType     string `json:"placeType"`
+		ReduceOnly    bool   `json:"reduceOnly"`
+		Status        string `json:"status"`
+		Quantity      string `json:"quantity"`
+		Price         string `json:"price"`
+		ExecutedQty   string `json:"executedQty"`
+		AvgPrice      string `json:"avgPrice"`
+		UpdatedAt     int64  `json:"updateTime"`
+	}
+	var rows []rawOrder
+	if err := json.Unmarshal(raw, &rows); err != nil {
+		var wrapped struct {
+			Data []rawOrder `json:"data"`
+		}
+		if err2 := json.Unmarshal(raw, &wrapped); err2 != nil {
+			return nil, err
+		}
+		rows = wrapped.Data
+	}
+	out := make([]SharkOrderSnapshot, 0, len(rows))
+	for _, r := range rows {
+		qty, _ := decimal.NewFromString(r.Quantity)
+		filled, _ := decimal.NewFromString(r.ExecutedQty)
+		avgPx, _ := decimal.NewFromString(r.AvgPrice)
+		var limitPx *decimal.Decimal
+		if r.Price != "" {
+			if p, pErr := decimal.NewFromString(r.Price); pErr == nil && p.GreaterThan(decimal.Zero) {
+				limitPx = &p
+			}
+		}
+		ts := time.Now().UTC()
+		if r.UpdatedAt > 0 {
+			ts = time.UnixMilli(r.UpdatedAt).UTC()
+		}
+		mkt := NormalizeSharkMarketType(r.MarketType, r.ProductType, r.PlaceType)
+		out = append(out, SharkOrderSnapshot{
+			OrderID:     r.OrderID,
+			ClientOrdID: r.ClientOrderID,
+			Symbol:      NormalizeSharkSymbol(r.Symbol),
+			MarketType:  mkt,
+			Side:        strings.ToUpper(r.Side),
+			OrderType:   strings.ToUpper(r.Type),
+			LimitPrice:  limitPx,
+			ReduceOnly:  r.ReduceOnly || strings.EqualFold(r.PlaceType, "POSITION"),
+			Status:      normalizeSharkStatus(r.Status),
+			Quantity:    qty,
+			FilledQty:   filled,
+			AvgPrice:    avgPx,
+			UpdatedAt:   ts,
+		})
+	}
+	return out, nil
+}
+
+// NormalizeSharkSymbol converts native Shark symbols (e.g. "BTCUSDT" or "BTC-USDT") into "BTC/USDT".
+func NormalizeSharkSymbol(raw string) string {
+	s := strings.ToUpper(strings.TrimSpace(raw))
+	s = strings.ReplaceAll(s, "-", "/")
+	if strings.Contains(s, "/") {
+		return s
+	}
+	for _, quote := range []string{"USDT", "INR", "USDC", "BTC", "ETH"} {
+		if strings.HasSuffix(s, quote) && len(s) > len(quote) {
+			return strings.TrimSuffix(s, quote) + "/" + quote
+		}
+	}
+	return s
+}
+
+// NormalizeSharkMarketType normalizes SharkExchange market/product types strictly.
+// Never silently defaults unknown market types to SPOT.
+func NormalizeSharkMarketType(marketType, productType, placeType string) string {
+	for _, v := range []string{marketType, productType} {
+		u := strings.ToUpper(strings.TrimSpace(v))
+		if u == "SPOT" {
+			return "SPOT"
+		}
+		if u == "FUTURES" || u == "PERPETUAL" || u == "CONTRACT" || u == "LINEAR" {
+			return "FUTURES"
+		}
+	}
+	if strings.EqualFold(placeType, "POSITION") {
+		return "FUTURES"
+	}
+	return "UNKNOWN"
+}
+
+// ValidateCredentials verifies API key/secret authentication against SharkExchange.
+// Because GET /v1/order/open-orders only proves READ access and SharkExchange does not expose
+// a dedicated trading/withdrawal permission metadata endpoint, this method returns "UNKNOWN"
+// and withdrawalDisabled=false so automated trading remains blocked until an operator verifies
+// permissions or a verified permission endpoint is available.
 func (s *SharkAdapter) ValidateCredentials(ctx context.Context, creds Credentials) (string, bool, error) {
 	if creds.APIKey == "" || creds.APISecret == "" {
 		return "INVALID", false, ErrAuthFailed
 	}
-	// Query open-orders as a lightweight authenticated read check
-	_, status, err := s.doSignedRequest(ctx, creds, http.MethodGet, "/v1/order/open-orders", nil)
+	_, status, err := s.doSignedGET(ctx, creds, "/v1/order/open-orders", nil)
 	if err != nil {
 		return "INVALID", false, err
 	}
 	if status >= 400 {
 		return "INVALID", false, fmt.Errorf("shark credential check failed with HTTP %d", status)
 	}
-	return "READ_TRADE", true, nil
+	return "UNKNOWN", false, nil
 }
 
 func (s *SharkAdapter) GetBalances(ctx context.Context, creds Credentials) ([]Balance, error) {
-	raw, status, err := s.doSignedRequest(ctx, creds, http.MethodGet, "/v1/wallet/balances", nil)
+	raw, status, err := s.doSignedGET(ctx, creds, "/v1/wallet/balances", nil)
 	if err != nil {
 		return nil, err
 	}
@@ -148,7 +396,7 @@ func (s *SharkAdapter) GetBalances(ctx context.Context, creds Credentials) ([]Ba
 }
 
 func (s *SharkAdapter) GetTicker(ctx context.Context, symbol string) (*Ticker, error) {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+"/v1/market/ticker?symbol="+strings.ReplaceAll(symbol, "/", ""), nil)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, s.baseURL+"/v1/market/ticker?symbol="+url.QueryEscape(strings.ReplaceAll(symbol, "/", "")), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -171,10 +419,13 @@ func (s *SharkAdapter) GetTicker(ctx context.Context, symbol string) (*Ticker, e
 	last, _ := decimal.NewFromString(parsed.Last)
 	bid, _ := decimal.NewFromString(parsed.Bid)
 	ask, _ := decimal.NewFromString(parsed.Ask)
-	return &Ticker{Symbol: symbol, LastPrice: last, BidPrice: bid, AskPrice: ask, Timestamp: time.Now().UTC()}, nil
+	return &Ticker{Symbol: symbol, LastPrice: last, BidPrice: bid, AskPrice: ask, Timestamp: s.nowFn()}, nil
 }
 
 func (s *SharkAdapter) PlaceOrder(ctx context.Context, creds Credentials, req OrderRequest) (*OrderResponse, error) {
+	if req.OrderType == "LIMIT" && (req.Price == nil || req.Price.LessThanOrEqual(decimal.Zero)) {
+		return nil, fmt.Errorf("%w: LIMIT order requires positive limit price", ErrOrderRejected)
+	}
 	start := time.Now()
 	payload := map[string]any{
 		"symbol":        strings.ReplaceAll(req.Symbol, "/", ""),
@@ -183,6 +434,7 @@ func (s *SharkAdapter) PlaceOrder(ctx context.Context, creds Credentials, req Or
 		"quantity":      req.Quantity.String(),
 		"clientOrderId": req.ClientOrderID,
 		"reduceOnly":    req.ReduceOnly,
+		"marketType":    req.MarketType,
 	}
 	if req.Price != nil {
 		payload["price"] = req.Price.String()
@@ -192,7 +444,7 @@ func (s *SharkAdapter) PlaceOrder(ctx context.Context, creds Credentials, req Or
 		payload["positionId"] = req.PositionID
 	}
 
-	raw, status, err := s.doSignedRequest(ctx, creds, http.MethodPost, "/v1/order/place-order", payload)
+	raw, status, err := s.doSignedPOST(ctx, creds, "/v1/order/place-order", payload)
 	ackMs := time.Since(start).Milliseconds()
 	if err != nil {
 		return nil, err
@@ -202,12 +454,12 @@ func (s *SharkAdapter) PlaceOrder(ctx context.Context, creds Credentials, req Or
 	}
 
 	var parsed struct {
-		OrderID      string `json:"orderId"`
-		Status       string `json:"status"`
-		ExecutedQty  string `json:"executedQty"`
-		AvgPrice     string `json:"avgPrice"`
-		Fee          string `json:"fee"`
-		FeeAsset     string `json:"feeAsset"`
+		OrderID     string `json:"orderId"`
+		Status      string `json:"status"`
+		ExecutedQty string `json:"executedQty"`
+		AvgPrice    string `json:"avgPrice"`
+		Fee         string `json:"fee"`
+		FeeAsset    string `json:"feeAsset"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("%w: decode order response", ErrTimeoutUnknown)
@@ -225,13 +477,22 @@ func (s *SharkAdapter) PlaceOrder(ctx context.Context, creds Credentials, req Or
 		FeeAmount:       fee,
 		FeeAsset:        parsed.FeeAsset,
 		AckLatencyMs:    ackMs,
-		ExchangeTime:    time.Now().UTC(),
+		ExchangeTime:    s.nowFn(),
 	}, nil
 }
 
 func (s *SharkAdapter) GetOrderStatus(ctx context.Context, creds Credentials, symbol, exchangeOrderID, clientOrderID string) (*OrderResponse, error) {
-	path := "/v1/order/order-history?orderId=" + exchangeOrderID + "&clientOrderId=" + clientOrderID
-	raw, status, err := s.doSignedRequest(ctx, creds, http.MethodGet, path, nil)
+	params := url.Values{}
+	if symbol != "" {
+		params.Set("symbol", strings.ReplaceAll(symbol, "/", ""))
+	}
+	if exchangeOrderID != "" {
+		params.Set("orderId", exchangeOrderID)
+	}
+	if clientOrderID != "" {
+		params.Set("clientOrderId", clientOrderID)
+	}
+	raw, status, err := s.doSignedGET(ctx, creds, "/v1/order/order-history", params)
 	if err != nil {
 		return nil, err
 	}
@@ -255,12 +516,16 @@ func (s *SharkAdapter) GetOrderStatus(ctx context.Context, creds Credentials, sy
 		Status:          normalizeSharkStatus(parsed.Status),
 		FilledQty:       filled,
 		AvgFillPrice:    avgPx,
-		ExchangeTime:    time.Now().UTC(),
+		ExchangeTime:    s.nowFn(),
 	}, nil
 }
 
 func (s *SharkAdapter) GetOpenOrders(ctx context.Context, creds Credentials, symbol string) ([]OrderResponse, error) {
-	raw, status, err := s.doSignedRequest(ctx, creds, http.MethodGet, "/v1/order/open-orders", nil)
+	params := url.Values{}
+	if symbol != "" {
+		params.Set("symbol", strings.ReplaceAll(symbol, "/", ""))
+	}
+	raw, status, err := s.doSignedGET(ctx, creds, "/v1/order/open-orders", params)
 	if err != nil {
 		return nil, err
 	}
@@ -285,14 +550,14 @@ func (s *SharkAdapter) GetOpenOrders(ctx context.Context, creds Credentials, sym
 			Status:          normalizeSharkStatus(r.Status),
 			FilledQty:       filled,
 			AvgFillPrice:    avgPx,
-			ExchangeTime:    time.Now().UTC(),
+			ExchangeTime:    s.nowFn(),
 		})
 	}
 	return out, nil
 }
 
 func (s *SharkAdapter) CancelOrder(ctx context.Context, creds Credentials, symbol, exchangeOrderID string) error {
-	_, status, err := s.doSignedRequest(ctx, creds, http.MethodPost, "/v1/order/delete-order", map[string]string{
+	_, status, err := s.doSignedPOST(ctx, creds, "/v1/order/delete-order", map[string]any{
 		"symbol":  strings.ReplaceAll(symbol, "/", ""),
 		"orderId": exchangeOrderID,
 	})
@@ -306,7 +571,11 @@ func (s *SharkAdapter) CancelOrder(ctx context.Context, creds Credentials, symbo
 }
 
 func (s *SharkAdapter) GetPositions(ctx context.Context, creds Credentials, symbol string) ([]Position, error) {
-	raw, status, err := s.doSignedRequest(ctx, creds, http.MethodGet, "/v1/positions", nil)
+	params := url.Values{}
+	if symbol != "" {
+		params.Set("symbol", strings.ReplaceAll(symbol, "/", ""))
+	}
+	raw, status, err := s.doSignedGET(ctx, creds, "/v1/positions", params)
 	if err != nil {
 		return nil, err
 	}
@@ -331,7 +600,7 @@ func (s *SharkAdapter) GetPositions(ctx context.Context, creds Credentials, symb
 		mark, _ := decimal.NewFromString(r.MarkPrice)
 		out = append(out, Position{
 			PositionID: r.PositionID,
-			Symbol:     r.Symbol,
+			Symbol:     NormalizeSharkSymbol(r.Symbol),
 			MarketType: "FUTURES",
 			Side:       r.Side,
 			Quantity:   qty,
