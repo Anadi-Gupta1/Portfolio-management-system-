@@ -1,0 +1,55 @@
+openapi: 3.0.3
+info:
+  title: ApexSync Multi-Client Crypto Trading Platform API
+  version: 1.0.0
+servers:
+  - url: http://localhost:8080/api/v1
+paths:
+  /health/live:
+    get:
+      summary: Liveness check
+      responses:
+        '200':
+          description: Service is live
+  /health/ready:
+    get:
+      summary: Readiness check
+      responses:
+        '200':
+          description: Service and dependencies are ready
+  /auth/login:
+    post:
+      summary: Authenticate user
+      responses:
+        '200':
+          description: JWT issued
+  /dashboard:
+    get:
+      summary: Consolidated dashboard metrics
+      responses:
+        '200':
+          description: Dashboard KPIs
+  /accounts:
+    get:
+      summary: List client accounts (tenant & role scoped)
+      responses:
+        '200':
+          description: List of client accounts
+  /trading/preview:
+    post:
+      summary: Pre-trade risk and sizing preview
+      responses:
+        '200':
+          description: Account-wise preview
+  /trading/execute:
+    post:
+      summary: Execute Master BUY/SELL/EXIT across eligible client accounts
+      responses:
+        '202':
+          description: Dispatched to parallel worker pool
+  /trading/emergency-stop:
+    post:
+      summary: Activate or deactivate global emergency stop
+      responses:
+        '200':
+          description: Emergency stop updated
