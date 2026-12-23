@@ -45,7 +45,7 @@ const NAV_ITEMS: NavItem[] = [
   { to: '/monitor', label: 'Live Monitor', icon: Activity, roles: ['master_trader', 'platform_admin'] },
   { to: '/orders', label: 'Orders & Trades', icon: ListOrdered, roles: ['master_trader', 'client', 'platform_admin'] },
   { to: '/positions', label: 'Open Positions', icon: Briefcase, roles: ['master_trader', 'client', 'platform_admin'] },
-  { to: '/risk', label: 'Risk Management', icon: ShieldAlert, roles: ['master_trader', 'platform_admin'] },
+  { to: '/risk', label: 'Risk Management', icon: ShieldAlert, roles: ['master_trader', 'client', 'platform_admin'] },
   { to: '/latency', label: 'Latency Analytics', icon: Gauge, roles: ['master_trader', 'platform_admin'] },
   { to: '/pnl', label: 'Profit & Loss', icon: TrendingUp, roles: ['master_trader', 'client', 'platform_admin'] },
   { to: '/reports', label: 'Reports', icon: FileBarChart, roles: ['master_trader', 'client', 'platform_admin'] },

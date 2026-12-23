@@ -184,7 +184,7 @@ export const ClientsPage: React.FC = () => {
       setConnectTarget(null);
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       addToast({
-        title: 'API Credentials Authenticated & Encrypted',
+        title: user?.trading_mode==='PAPER' ? 'Paper connection saved · simulated validation' : 'Exchange connection saved',
         description: `Check permissions and available funds before enabling replication on ${connectTarget.exchange_code.toUpperCase()}.`,
         variant: 'success',
       });
@@ -242,7 +242,7 @@ export const ClientsPage: React.FC = () => {
                 <th className="py-2.5 pr-4 font-medium">Client</th>
                 <th className="py-2.5 pr-4 font-medium">Exchange</th>
                 <th className="py-2.5 pr-4 font-medium">Connection</th>
-                <th className="py-2.5 pr-4 font-medium">{user?.role==='client' ? 'Copy consent' : 'Copying active'}</th>
+                <th className="py-2.5 pr-4 font-medium">{user?.role==='client' ? 'Copy consent' : 'Operator pause'}</th>
                 <th className="py-2.5 pr-4 font-medium">Available Balance</th>
                 <th className="py-2.5 pr-4 font-medium">Daily P&L</th>
                 <th className="py-2.5 pr-4 font-medium">Trades</th>
@@ -264,12 +264,13 @@ export const ClientsPage: React.FC = () => {
                   </td>
                   <td className="py-3 pr-4">
                     <Switch
-                      checked={a.automated_trading_enabled}
-                      onCheckedChange={(val) => handleToggleAuto(a, val)}
-                      ariaLabel={`Toggle automated trading for ${a.client_name}`}
+                      checked={isDemoToken ? a.automated_trading_enabled : user?.role==='client' ? !!a.consent_granted : !!a.operator_paused}
+                      onCheckedChange={(val) => handleToggleAuto(a, !isDemoToken && user?.role!=='client' ? !val : val)}
+                      ariaLabel={`${user?.role==='client' ? 'Copy consent' : 'Operator pause'} for ${a.client_name}`}
                     />
+                    {!isDemoToken && <div className="mt-1 text-[11px] text-muted-foreground">{!a.consent_granted ? 'Awaiting consent' : a.operator_paused ? 'Paused by operator' : !a.withdrawal_disabled || a.permission_status!=='READ_TRADE' || !a.balance_available ? 'Readiness unverified' : 'Authorized'}</div>}
                   </td>
-                  <td className="py-3 pr-4">{formatUSDT(a.available_balance)}</td>
+                  <td className="py-3 pr-4">{a.balance_available===false ? 'Unavailable' : formatUSDT(a.available_balance)}</td>
                   <td className={`py-3 pr-4 font-medium ${Number(a.daily_realized_pnl) >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
                     {formatUSDT(a.daily_realized_pnl)}
                   </td>

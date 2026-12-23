@@ -32,18 +32,18 @@ type AccountState struct {
 }
 
 type RiskLimits struct {
-	RiskProtectionEnabled bool
-	MaxQtyPerTrade        decimal.Decimal
-	MaxOrderValueUSDT     decimal.Decimal
-	MaxOpenExposureUSDT   decimal.Decimal
-	MaxDailyLossUSDT      decimal.Decimal
-	MaxOpenPositions      int
-	MaxTradesPerDay       int
-	MaxPriceDeviationPct  decimal.Decimal
-	MaxLeverage           int
-	AllowedSymbols        []string
-	AllowedExchanges      []string
-	AllowedMarketTypes    []string
+	RiskProtectionEnabled bool            `json:"risk_protection_enabled"`
+	MaxQtyPerTrade        decimal.Decimal `json:"max_qty_per_trade"`
+	MaxOrderValueUSDT     decimal.Decimal `json:"max_order_value_usdt"`
+	MaxOpenExposureUSDT   decimal.Decimal `json:"max_open_exposure_usdt"`
+	MaxDailyLossUSDT      decimal.Decimal `json:"max_daily_loss_usdt"`
+	MaxOpenPositions      int             `json:"max_open_positions"`
+	MaxTradesPerDay       int             `json:"max_trades_per_day"`
+	MaxPriceDeviationPct  decimal.Decimal `json:"max_price_deviation_pct"`
+	MaxLeverage           int             `json:"max_leverage"`
+	AllowedSymbols        []string        `json:"allowed_symbols"`
+	AllowedExchanges      []string        `json:"allowed_exchanges"`
+	AllowedMarketTypes    []string        `json:"allowed_market_types"`
 }
 
 type OrderCheckInput struct {

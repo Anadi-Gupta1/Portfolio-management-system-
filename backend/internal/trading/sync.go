@@ -103,6 +103,7 @@ func (s *Service) refreshAccount(parent context.Context, a ClientAccount) {
 	if current == nil || current.APIKeyMasked != a.APIKeyMasked || current.ConnectionStatus == "REVOKED" || current.LastSyncAt.After(a.LastSyncAt) {
 		return
 	}
+	current.BalanceAvailable = known && status == "CONNECTED"
 	current.ConnectionStatus = status
 	current.PermissionStatus = perm
 	current.WithdrawalDisabled = safe

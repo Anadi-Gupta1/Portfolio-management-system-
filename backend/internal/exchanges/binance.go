@@ -114,14 +114,17 @@ func (b *BinanceAdapter) ValidateCredentials(ctx context.Context, creds Credenti
 	}
 
 	var perms struct {
-		EnableReading       bool `json:"enableReading"`
-		EnableSpotAndMargin bool `json:"enableSpotAndMarginTrading"`
-		EnableWithdrawals   bool `json:"enableWithdrawals"`
+		EnableReading       bool  `json:"enableReading"`
+		EnableSpotAndMargin bool  `json:"enableSpotAndMarginTrading"`
+		EnableWithdrawals   *bool `json:"enableWithdrawals"`
 	}
 	if err := json.Unmarshal(raw, &perms); err != nil {
 		return "INVALID", false, fmt.Errorf("decode binance apiRestrictions: %w", err)
 	}
-	if perms.EnableWithdrawals {
+	if perms.EnableWithdrawals == nil {
+		return "UNKNOWN", false, nil
+	}
+	if *perms.EnableWithdrawals {
 		return "WITHDRAWAL_ENABLED_REJECTED", false, ErrInvalidPermissions
 	}
 	if !perms.EnableReading {

@@ -140,7 +140,7 @@ func NewRouter(
 
 				activeCount, disconnectedCount, successExecs, failedExecs := 0, 0, 0, 0
 				for _, a := range accts {
-					if a.ConnectionStatus == "CONNECTED" && a.AutomatedTrading {
+					if a.ConnectionStatus == "CONNECTED" && a.AutomatedTrading && a.WithdrawalDisabled && a.PermissionStatus == "READ_TRADE" && a.BalanceAvailable && time.Since(a.LastSyncAt) <= 90*time.Second {
 						activeCount++
 					}
 					if a.ConnectionStatus != "CONNECTED" {
@@ -157,7 +157,7 @@ func NewRouter(
 
 				response.OK(c, "Dashboard metrics", gin.H{
 					"trading_mode":          cfg.TradingMode,
-					"global_emergency_stop": tradingSvc.IsGlobalEmergencyStop(),
+					"global_emergency_stop": tradingSvc.IsOrgEmergencyStop(orgID),
 					"total_accounts":        len(accts),
 					"active_accounts":       activeCount,
 					"disconnected_accounts": disconnectedCount,
@@ -270,6 +270,19 @@ func NewRouter(
 				response.OK(c, "Automated trading updated", acct)
 			})
 
+			protected.PUT("/accounts/:id/limits", func(c *gin.Context) {
+				var limits repository.Limits
+				if c.ShouldBindJSON(&limits) != nil {
+					response.Error(c, 400, "INVALID_LIMITS", "Check the limit values")
+					return
+				}
+				err := tradingSvc.SetLimits(c.Request.Context(), c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey), c.GetString(middleware.ContextClientIDKey), c.Param("id"), limits)
+				if err != nil {
+					response.Error(c, 403, "LIMITS_REJECTED", "Limits must be positive. Only the client can increase limits or restore permissions.")
+					return
+				}
+				response.OK(c, "Limits updated", limits)
+			})
 			protected.GET("/exchanges", func(c *gin.Context) {
 				response.OK(c, "Exchange registry", []gin.H{
 					{
@@ -451,13 +464,16 @@ func NewRouter(
 					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Reason is required")
 					return
 				}
-				tradingSvc.SetGlobalEmergencyStop(
+				if err := tradingSvc.SetGlobalEmergencyStop(
 					c.GetString(middleware.ContextOrgIDKey),
 					c.GetString(middleware.ContextUserIDKey),
 					c.GetString(middleware.ContextRoleKey),
 					req.Active,
 					req.Reason,
-				)
+				); err != nil {
+					response.Error(c, 503, "STOP_SAVE_FAILED", "Emergency stop could not be persisted")
+					return
+				}
 				response.OK(c, "Emergency stop state updated", gin.H{"active": req.Active})
 			})
 

@@ -132,7 +132,10 @@ func (o *OKXAdapter) ValidateCredentials(ctx context.Context, creds Credentials)
 	if strings.Contains(perm, "withdraw") {
 		return "WITHDRAWAL_ENABLED_REJECTED", false, ErrInvalidPermissions
 	}
-	if strings.Contains(perm, "trade") {
+	if perm == "" {
+		return "UNKNOWN", false, nil
+	}
+	if strings.Contains(","+perm+",", ",trade,") {
 		return "READ_TRADE", true, nil
 	}
 	return "READ_ONLY", true, nil

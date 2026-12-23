@@ -72,6 +72,15 @@ func TestDurableRecovery(t *testing.T) {
 	id := account.AccountID
 	_, err = repo.SaveEncryptedCredentials(ctx, org, client, "client", id, "shark", payload, "READ_TRADE", true, decimal.NewFromInt(100))
 	check(err)
+	limits := Limits{Quantity: one, Value: decimal.NewFromInt(100), Loss: one, Leverage: 1, Buy: true, Spot: true}
+	check(repo.SetLimits(ctx, org, client, "client", id, limits))
+	limits.Sell = true
+	if repo.SetLimits(ctx, org, master, "master_trader", id, limits) == nil {
+		t.Fatal("operator widened permission")
+	}
+	limits.Sell = false
+	limits.Value = decimal.NewFromInt(50)
+	check(repo.SetLimits(ctx, org, master, "master_trader", id, limits))
 	key, _, err := repo.LoadDecryptedCredentials(ctx, org, master, "master_trader", id)
 	check(err)
 	if key.Revision != 1 {

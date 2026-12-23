@@ -16,3 +16,8 @@ BEGIN
 END $$;
 CREATE TRIGGER block_replaced_keys AFTER UPDATE OF is_active ON encrypted_exchange_credentials FOR EACH ROW
  WHEN(OLD.is_active AND NOT NEW.is_active) EXECUTE FUNCTION stop_pending_copy();
+
+CREATE POLICY risk_owner_update ON account_risk_settings FOR UPDATE USING
+ (app_owns_client_account(client_account_id)) WITH CHECK (app_owns_client_account(client_account_id));
+CREATE POLICY audit_self_limits ON audit_logs FOR INSERT WITH CHECK
+ (organization_id=app_current_org_id() AND actor_user_id=app_current_user_id() AND action='ACCOUNT_LIMITS_CHANGED');

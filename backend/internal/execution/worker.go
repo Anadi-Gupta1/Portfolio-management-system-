@@ -12,6 +12,8 @@ import (
 )
 
 type Job struct {
+	Resolve                               func(context.Context) (exchanges.Credentials, error)
+	OnDone                                func()
 	PreviousQty, PreviousAvg, PreviousFee decimal.Decimal
 	BeforeSubmit                          func(context.Context) error
 	ID                                    string
@@ -190,6 +192,9 @@ func (p *WorkerPool) workerLoop(ctx context.Context, workerID int) {
 			if p.onResult != nil {
 				p.onResult(res)
 			}
+			if job.OnDone != nil {
+				job.OnDone()
+			}
 		}
 	}
 }
@@ -241,6 +246,19 @@ func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobR
 		return res
 	}
 
+	if job.Resolve != nil {
+		loadCtx, cancel := context.WithTimeout(ctx, p.execTimeout)
+		job.Credentials, err = job.Resolve(loadCtx)
+		cancel()
+		if err != nil {
+			res.Status = StatusRECONCILIATION_REQUIRED
+			if job.Status == StatusCLAIMED {
+				res.Status = StatusFAILED
+			}
+			res.ErrorCode = "CREDENTIAL_UNAVAILABLE"
+			return res
+		}
+	}
 	if job.Status != StatusQUEUED && job.Status != StatusCLAIMED {
 		return p.reconcileOnly(ctx, adapter, job, res, workerStart)
 	}
@@ -303,16 +321,8 @@ func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobR
 			return p.reconcileOnly(ctx, adapter, job, res, workerStart)
 		}
 
-		if errors.Is(err, exchanges.ErrOrderRejected) {
-			res.Status = StatusREJECTED
-			res.ErrorCode = "EXCHANGE_REJECTED"
-		} else if errors.Is(err, exchanges.ErrRateLimited) {
-			res.Status = StatusFAILED
-			res.ErrorCode = "RATE_LIMITED"
-		} else {
-			res.Status = StatusFAILED
-			res.ErrorCode = "EXCHANGE_ERROR"
-		}
+		res.Status = StatusREJECTED
+		res.ErrorCode = "EXCHANGE_REJECTED"
 		res.ErrorMessage = "exchange request unsuccessful"
 		res.WorkerLatencyMs = time.Since(workerStart).Milliseconds()
 		p.recordAttempt(AttemptRecord{

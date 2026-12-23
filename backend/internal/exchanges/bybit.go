@@ -129,7 +129,7 @@ func (b *BybitAdapter) ValidateCredentials(ctx context.Context, creds Credential
 		RetCode int    `json:"retCode"`
 		RetMsg  string `json:"retMsg"`
 		Result  struct {
-			ReadOnly    int `json:"readOnly"`
+			ReadOnly    *int `json:"readOnly"`
 			Permissions struct {
 				Wallet        []string `json:"Wallet"`
 				ContractTrade []string `json:"ContractTrade"`
@@ -148,7 +148,10 @@ func (b *BybitAdapter) ValidateCredentials(ctx context.Context, creds Credential
 			return "WITHDRAWAL_ENABLED_REJECTED", false, ErrInvalidPermissions
 		}
 	}
-	if parsed.Result.ReadOnly == 1 {
+	if parsed.Result.Permissions.Wallet == nil || parsed.Result.ReadOnly == nil {
+		return "UNKNOWN", false, nil
+	}
+	if *parsed.Result.ReadOnly != 0 {
 		return "READ_ONLY", true, nil
 	}
 	if len(parsed.Result.Permissions.Spot) > 0 || len(parsed.Result.Permissions.ContractTrade) > 0 {

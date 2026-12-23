@@ -61,41 +61,42 @@ type CreatedAccountRecord struct {
 }
 
 type HydratedClientAccount struct {
-	ID                    string
-	OrganizationID        string
-	ClientID              string
-	ClientName            string
-	ExchangeCode          string
-	AccountLabel          string
-	AccountStatus         string
-	ConnectionStatus      string
-	APIKeyMasked          string
-	PermissionStatus      string
-	WithdrawalDisabled    bool
-	AutomatedTrading      bool
-	CopyBuy               bool
-	CopySell              bool
-	CopyExit              bool
-	AllowSpot             bool
-	AllowDerivatives      bool
-	SizingMode            string
-	FixedQuantity         decimal.Decimal
-	MasterMultiplier      decimal.Decimal
-	AllocationPct         decimal.Decimal
-	AvailableBalance      decimal.Decimal
-	MaxQtyPerTrade        decimal.Decimal
-	MaxOrderValueUSDT     decimal.Decimal
-	MaxOpenExposureUSDT   decimal.Decimal
-	MaxDailyLossUSDT      decimal.Decimal
-	MaxOpenPositions      int
-	MaxTradesPerDay       int
-	MaxPriceDeviationPct  decimal.Decimal
-	MaxLeverage           int
-	AllowedSymbols        []string
-	AllowedExchanges      []string
-	AllowedMarketTypes    []string
-	RiskProtectionEnabled bool
-	LastSyncAt            time.Time
+	ConsentGranted, OperatorPaused, BalanceAvailable bool
+	ID                                               string
+	OrganizationID                                   string
+	ClientID                                         string
+	ClientName                                       string
+	ExchangeCode                                     string
+	AccountLabel                                     string
+	AccountStatus                                    string
+	ConnectionStatus                                 string
+	APIKeyMasked                                     string
+	PermissionStatus                                 string
+	WithdrawalDisabled                               bool
+	AutomatedTrading                                 bool
+	CopyBuy                                          bool
+	CopySell                                         bool
+	CopyExit                                         bool
+	AllowSpot                                        bool
+	AllowDerivatives                                 bool
+	SizingMode                                       string
+	FixedQuantity                                    decimal.Decimal
+	MasterMultiplier                                 decimal.Decimal
+	AllocationPct                                    decimal.Decimal
+	AvailableBalance                                 decimal.Decimal
+	MaxQtyPerTrade                                   decimal.Decimal
+	MaxOrderValueUSDT                                decimal.Decimal
+	MaxOpenExposureUSDT                              decimal.Decimal
+	MaxDailyLossUSDT                                 decimal.Decimal
+	MaxOpenPositions                                 int
+	MaxTradesPerDay                                  int
+	MaxPriceDeviationPct                             decimal.Decimal
+	MaxLeverage                                      int
+	AllowedSymbols                                   []string
+	AllowedExchanges                                 []string
+	AllowedMarketTypes                               []string
+	RiskProtectionEnabled                            bool
+	LastSyncAt                                       time.Time
 }
 
 type ActiveMasterBootstrap struct {
@@ -230,7 +231,8 @@ func (r *PostgresRepository) LoadOrgClientAccounts(ctx context.Context, orgID, a
 				ca.id, ca.organization_id, ca.client_id, c.display_name, e.code,
 				ca.account_label, ca.account_status, aec.connection_status,
 				COALESCE(eec.api_key_masked, ''), aec.api_permission_status, aec.withdrawal_disabled_verified,
-				(ap.automated_trading_enabled AND NOT ap.operator_paused), ap.copy_master_buy, ap.copy_master_sell, ap.copy_master_exit,
+				(ap.automated_trading_enabled AND NOT ap.operator_paused AND ap.client_consent_granted_at IS NOT NULL AND ap.client_consent_revoked_at IS NULL),
+ (ap.automated_trading_enabled AND ap.client_consent_granted_at IS NOT NULL AND ap.client_consent_revoked_at IS NULL),ap.operator_paused,aec.balance_available, ap.copy_master_buy, ap.copy_master_sell, ap.copy_master_exit,
 				ap.allow_spot_trading, ap.allow_derivatives_trading,
 				ats.sizing_mode, ats.fixed_quantity::text, ats.master_multiplier::text, ats.allocation_percentage::text,
 				ca.available_balance::text,
@@ -263,7 +265,7 @@ func (r *PostgresRepository) LoadOrgClientAccounts(ctx context.Context, orgID, a
 				&h.ID, &h.OrganizationID, &h.ClientID, &h.ClientName, &h.ExchangeCode,
 				&h.AccountLabel, &h.AccountStatus, &h.ConnectionStatus,
 				&h.APIKeyMasked, &h.PermissionStatus, &h.WithdrawalDisabled,
-				&h.AutomatedTrading, &h.CopyBuy, &h.CopySell, &h.CopyExit,
+				&h.AutomatedTrading, &h.ConsentGranted, &h.OperatorPaused, &h.BalanceAvailable, &h.CopyBuy, &h.CopySell, &h.CopyExit,
 				&h.AllowSpot, &h.AllowDerivatives,
 				&h.SizingMode, &fixedStr, &multStr, &allocStr,
 				&availStr,
@@ -425,7 +427,7 @@ func (r *PostgresRepository) RevokeCredentials(ctx context.Context, orgID, actor
 			return err
 		}
 		_, err = tx.Exec(ctx,
-			`UPDATE account_exchange_connections SET connection_status = 'REVOKED', api_permission_status = 'UNVERIFIED', withdrawal_disabled_verified = FALSE WHERE organization_id = $1 AND client_account_id = $2`,
+			`UPDATE account_exchange_connections SET balance_available=false,verified_revision=NULL,connection_status = 'REVOKED', api_permission_status = 'UNVERIFIED', withdrawal_disabled_verified = FALSE WHERE organization_id = $1 AND client_account_id = $2`,
 			orgID, accountID,
 		)
 		if err != nil {
@@ -1333,6 +1335,11 @@ func (r *PostgresRepository) GetOrganizationEmergencyStop(ctx context.Context, o
 }
 
 func (r *PostgresRepository) Participation(ctx context.Context, org, user, role, id string, enabled bool) (bool, error) {
+	a, _, _, err := r.ChangeParticipation(ctx, org, user, role, id, enabled)
+	return a, err
+}
+func (r *PostgresRepository) ChangeParticipation(ctx context.Context, org, user, role, id string, enabled bool) (bool, bool, bool, error) {
+	var consent, paused bool
 	var active bool
 	err := r.db.WithTenantTx(ctx, user, org, role, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `UPDATE account_permissions p SET
@@ -1343,9 +1350,10 @@ func (r *PostgresRepository) Participation(ctx context.Context, org, user, role,
  updated_by=$5 FROM client_accounts a JOIN clients c ON c.id=a.client_id AND c.organization_id=a.organization_id
  WHERE p.client_account_id=a.id AND a.id=$1 AND a.organization_id=$2
  AND (($3='client' AND c.user_id=$5) OR ($3 IN ('master_trader','platform_admin') AND app_is_org_operator(a.organization_id)))
- RETURNING automated_trading_enabled AND NOT operator_paused AND client_consent_granted_at IS NOT NULL AND client_consent_revoked_at IS NULL`, id, org, role, enabled, user).Scan(&active)
+ RETURNING automated_trading_enabled AND NOT operator_paused AND client_consent_granted_at IS NOT NULL AND client_consent_revoked_at IS NULL,
+ automated_trading_enabled AND client_consent_granted_at IS NOT NULL AND client_consent_revoked_at IS NULL,operator_paused`, id, org, role, enabled, user).Scan(&active, &consent, &paused)
 	})
-	return active, err
+	return active, consent, paused, err
 }
 
 func binding(format int, purpose, org, account, owner, exchange string, revision int) []byte {

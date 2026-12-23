@@ -13,6 +13,9 @@ export interface ClientAccount {
   permission_status: string;
   withdrawal_disabled: boolean;
   automated_trading_enabled: boolean;
+  consent_granted?: boolean;
+  operator_paused?: boolean;
+  balance_available?: boolean;
   copy_master_buy: boolean;
   copy_master_sell: boolean;
   copy_master_exit: boolean;

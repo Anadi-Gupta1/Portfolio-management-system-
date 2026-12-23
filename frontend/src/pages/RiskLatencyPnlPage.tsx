@@ -1,7 +1,7 @@
 import {apiRequest} from '@/lib/api';
 import {distribution, percentile} from '@/lib/timing';
 import React, { useState } from 'react';
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
 import { useAppStore } from '@/stores/useAppStore';
 import { tradingApi } from '@/lib/tradingApi';
@@ -21,15 +21,11 @@ export const RiskManagementPage: React.FC = () => {
   const selected = accounts.find((a) => a.id === selectedId) || accounts[0];
 
   const [toggles, setToggles] = useState({
-    automatedTrading: true,
     copyBuy: true,
     copySell: true,
     copyExit: true,
     allowSpot: true,
     allowDerivatives: true,
-    enableNotifications: true,
-    enableClientTrading: true,
-    riskProtection: true,
   });
 
   const [maxQty, setMaxQty] = useState('2.0');
@@ -37,13 +33,30 @@ export const RiskManagementPage: React.FC = () => {
   const [maxDailyLoss, setMaxDailyLoss] = useState('2500');
   const [maxLeverage, setMaxLeverage] = useState('10');
 
-  const handleSave = (e: React.FormEvent) => {
+  const cache=useQueryClient();
+  const [saving,setSaving]=useState(false);
+  React.useEffect(()=>{
+    if(!selected)return;
+    setMaxQty(selected.risk_limits.max_qty_per_trade);
+    setMaxOrderVal(selected.risk_limits.max_order_value_usdt);
+    setMaxDailyLoss(selected.risk_limits.max_daily_loss_usdt);
+    setMaxLeverage(String(selected.risk_limits.max_leverage));
+    setToggles(prev=>({...prev,copyBuy:selected.copy_master_buy,copySell:selected.copy_master_sell,copyExit:selected.copy_master_exit,allowSpot:selected.allow_spot_trading,allowDerivatives:selected.allow_derivatives_trading}));
+  },[selected]);
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
-    addToast({
-      title: 'Risk Configuration Audited & Saved',
-      description: `Updated backend risk limits for ${selected?.client_name || selectedId}.`,
-      variant: 'success',
-    });
+    if(!selected || saving)return;
+    if(isDemoToken){addToast({title:'Demo changes stay on this screen',variant:'default'});return;}
+    setSaving(true);
+    try {
+      await apiRequest('/accounts/'+selected.id+'/limits',{method:'PUT',body:JSON.stringify({
+        quantity:maxQty,value:maxOrderVal,loss:maxDailyLoss,leverage:Number(maxLeverage),
+        buy:toggles.copyBuy,sell:toggles.copySell,exit:toggles.copyExit,spot:toggles.allowSpot,derivatives:toggles.allowDerivatives,
+      })});
+      await cache.invalidateQueries({queryKey:['accounts']});
+      addToast({title:'Account limits saved',variant:'success'});
+    } catch(error){addToast({title:'Changes were not saved',description:error instanceof Error ? error.message : undefined,variant:'error'});}
+    finally{setSaving(false);}
   };
 
   return (
@@ -52,11 +65,11 @@ export const RiskManagementPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold tracking-tight">Account-Level Risk Management</h1>
           <p className="text-xs text-muted-foreground">
-            Enforced server-side by the Go Risk Engine before every execution job
+            Operators can tighten limits. Only the account owner can raise limits or restore permissions.
           </p>
         </div>
         <select
-          value={selectedId}
+          value={selected?.id ?? ''}
           onChange={(e) => setSelectedId(e.target.value)}
           className="h-9 rounded-lg border border-border bg-background px-3 text-xs"
         >
@@ -87,7 +100,7 @@ export const RiskManagementPage: React.FC = () => {
               <Input value={maxLeverage} onChange={(e) => setMaxLeverage(e.target.value)} />
             </div>
             <div className="col-span-2 pt-2">
-              <Button type="submit">Save & Audit Risk Limits</Button>
+              <Button type="submit" disabled={!selected || saving}>Save & Audit Risk Limits</Button>
             </div>
           </CardContent>
         </Card>
@@ -97,15 +110,11 @@ export const RiskManagementPage: React.FC = () => {
           <CardContent className="space-y-3 text-xs">
             {(
               [
-                ['automatedTrading', 'Automated Trading Enabled'],
                 ['copyBuy', 'Copy Master BUY'],
                 ['copySell', 'Copy Master SELL'],
                 ['copyExit', 'Copy Master EXIT'],
                 ['allowSpot', 'Allow Spot Trading'],
                 ['allowDerivatives', 'Allow Derivatives Trading'],
-                ['enableNotifications', 'Enable Notifications'],
-                ['enableClientTrading', 'Enable Client Trading'],
-                ['riskProtection', 'Enable Account-Level Risk Protection'],
               ] as const
             ).map(([key, label]) => (
               <div key={key} className="flex items-center justify-between">

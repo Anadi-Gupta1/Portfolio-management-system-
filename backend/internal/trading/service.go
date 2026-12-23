@@ -30,6 +30,9 @@ const (
 )
 
 type ClientAccount struct {
+	ConsentGranted     bool            `json:"consent_granted"`
+	OperatorPaused     bool            `json:"operator_paused"`
+	BalanceAvailable   bool            `json:"balance_available"`
 	ID                 string          `json:"id"`
 	OrganizationID     string          `json:"organization_id"`
 	ClientID           string          `json:"client_id"`
@@ -162,6 +165,8 @@ type MasterDetectedRecord struct {
 }
 
 type Service struct {
+	wakeQueue           chan struct{}
+	slots               chan struct{}
 	mu                  sync.RWMutex
 	cfg                 *config.Config
 	logger              *slog.Logger
@@ -197,7 +202,7 @@ func NewService(
 	hub *websocket.Hub,
 	notif *notifications.Service,
 ) *Service {
-	s := &Service{
+	s := &Service{wakeQueue: make(chan struct{}, 1), slots: make(chan struct{}, max(1, min(cfg.WorkerPoolSize, 512))),
 		cfg:               cfg,
 		logger:            logger,
 		registry:          registry,
@@ -311,17 +316,17 @@ func (s *Service) RestoreFromDatabase(ctx context.Context) error {
 					APIKeyMasked:       h.APIKeyMasked,
 					PermissionStatus:   h.PermissionStatus,
 					WithdrawalDisabled: h.WithdrawalDisabled,
-					AutomatedTrading:   h.AutomatedTrading,
-					CopyBuy:            h.CopyBuy,
-					CopySell:           h.CopySell,
-					CopyExit:           h.CopyExit,
-					AllowSpot:          h.AllowSpot,
-					AllowDerivatives:   h.AllowDerivatives,
-					SizingMode:         SizingMode(h.SizingMode),
-					FixedQuantity:      h.FixedQuantity,
-					MasterMultiplier:   h.MasterMultiplier,
-					AllocationPct:      h.AllocationPct,
-					AvailableBalance:   h.AvailableBalance,
+					AutomatedTrading:   h.AutomatedTrading, ConsentGranted: h.ConsentGranted, OperatorPaused: h.OperatorPaused, BalanceAvailable: h.BalanceAvailable,
+					CopyBuy:          h.CopyBuy,
+					CopySell:         h.CopySell,
+					CopyExit:         h.CopyExit,
+					AllowSpot:        h.AllowSpot,
+					AllowDerivatives: h.AllowDerivatives,
+					SizingMode:       SizingMode(h.SizingMode),
+					FixedQuantity:    h.FixedQuantity,
+					MasterMultiplier: h.MasterMultiplier,
+					AllocationPct:    h.AllocationPct,
+					AvailableBalance: h.AvailableBalance,
 					RiskLimits: risk.RiskLimits{
 						RiskProtectionEnabled: h.RiskProtectionEnabled,
 						MaxQtyPerTrade:        h.MaxQtyPerTrade,
@@ -1019,6 +1024,7 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 	if permStatus != "READ_TRADE" || !withdrawalDisabled {
 		acct.AutomatedTrading = false
 	}
+	acct.BalanceAvailable = permStatus == "READ_TRADE" && withdrawalDisabled
 	acct.AvailableBalance = usdtAvail
 	acct.LastSyncAt = time.Now().UTC()
 	s.mu.Unlock()
@@ -1074,6 +1080,8 @@ func (s *Service) RevokeClientAPI(ctx context.Context, orgID, actorUserID, actor
 		s.mu.Unlock()
 		return fmt.Errorf("forbidden")
 	}
+	acct.ConsentGranted = false
+	acct.BalanceAvailable = false
 	acct.ConnectionStatus = "REVOKED"
 	acct.AutomatedTrading = false
 	acct.APIKeyMasked = ""
@@ -1122,61 +1130,82 @@ func (s *Service) recordExecutionAttempt(rec execution.AttemptRecord) {
 	)
 }
 
+// Signals only accelerate the existing queue. PostgreSQL remains authoritative
+// if another API instance takes the claim or the process loses the signal.
+func (s *Service) wake() {
+	select {
+	case s.wakeQueue <- struct{}{}:
+	default:
+	}
+}
 func (s *Service) runDurableJobRecoveryLoop(ctx context.Context) {
-	ticker := time.NewTicker(1 * time.Second)
+	if !s.repo.IsAvailable() {
+		return
+	}
+	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
-	workerID := "worker-" + uuid.NewString()[:8]
+	workerID := "worker-" + uuid.NewString()
+	mode := string(s.cfg.TradingMode)
+	s.wake()
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
-			if s.repo == nil || !s.repo.IsAvailable() {
-				continue
-			}
-			// 1. Recover expired CLAIMED/SUBMITTING leases & RECONCILIATION_REQUIRED jobs (reconcile only, never blind resubmit)
-			recJobs, recErr := s.repo.ClaimExpiredOrReconcilableJobs(ctx, workerID, string(s.cfg.TradingMode), 16)
-			if recErr != nil {
-				s.logger.Warn("claim_reconcilable_jobs_failed", "error", recErr)
-			} else {
-				for _, j := range recJobs {
-					s.enqueueClaimedJob(ctx, j, execution.StatusRECONCILIATION_REQUIRED)
-				}
-			}
-
-			// 2. Claim QUEUED or retryable FAILED jobs
-			jobs, err := s.repo.ClaimQueuedExecutionJobs(ctx, workerID, string(s.cfg.TradingMode), 16)
-			if err != nil {
-				s.logger.Warn("claim_execution_jobs_failed", "error", err)
-				continue
-			}
-			for _, j := range jobs {
-				s.enqueueClaimedJob(ctx, j, execution.StatusCLAIMED)
-			}
+		case <-s.wakeQueue:
+		}
+		free := cap(s.slots) - len(s.slots)
+		if free <= 0 {
+			continue
+		}
+		rec, err := s.repo.ClaimExpiredOrReconcilableJobs(ctx, workerID, mode, max(1, free/2))
+		if err != nil {
+			s.logger.Warn("claim_reconcilable_jobs_failed")
+		}
+		for _, j := range rec {
+			s.slots <- struct{}{}
+			s.enqueueClaimedJob(ctx, j, execution.StatusRECONCILIATION_REQUIRED)
+		}
+		free = cap(s.slots) - len(s.slots)
+		if free == 0 {
+			continue
+		}
+		jobs, err := s.repo.ClaimQueuedExecutionJobs(ctx, workerID, mode, free)
+		if err != nil {
+			s.logger.Warn("claim_execution_jobs_failed")
+			continue
+		}
+		for _, j := range jobs {
+			s.slots <- struct{}{}
+			s.enqueueClaimedJob(ctx, j, execution.StatusCLAIMED)
 		}
 	}
 }
 
 func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExecutionJob, targetStatus execution.Status) {
+	done := func() { <-s.slots; s.wake() }
 	s.mu.RLock()
 	acct := s.accounts[j.ClientAccountID]
 	owner := s.masterOwners[j.OrganizationID]
 	s.mu.RUnlock()
 	if acct == nil || acct.OrganizationID != j.OrganizationID || owner == "" {
+		defer done()
 		_ = s.repo.UpdateExecutionJobLifecycle(ctx, j.OrganizationID, owner, j.ID, string(execution.StatusRECONCILIATION_REQUIRED),
 			j.ExchangeOrderID, decimal.Zero, decimal.Zero, j.RequestedQuantity, decimal.Zero,
 			"CLIENT_ACCOUNT_MISSING", "Client account not found during worker dispatch", "REQUIRED", nil, nil, j.LeaseExpiresAt, nil, "")
 		return
 	}
-	dec, exchange, credErr := s.repo.LoadDecryptedCredentials(ctx, j.OrganizationID, owner, "master_trader", acct.ID)
-	if credErr != nil || exchange != j.ExchangeCode || dec.Revision != j.CredentialRevision {
-		_ = s.repo.UpdateExecutionJobLifecycle(ctx, j.OrganizationID, owner, j.ID, string(execution.StatusFAILED),
-			j.ExchangeOrderID, decimal.Zero, decimal.Zero, j.RequestedQuantity, decimal.Zero,
-			"CREDENTIAL_LOAD_FAILED", "Unable to load credentials", "FAILED", nil, nil, j.LeaseExpiresAt, nil, "")
-		return
-	}
-	creds := exchanges.Credentials{APIKey: dec.APIKey, APISecret: dec.APISecret, Passphrase: dec.Passphrase}
+	var creds exchanges.Credentials
 	ok := s.pool.Enqueue(execution.Job{
+		OnDone: done,
+		Resolve: func(ctx context.Context) (exchanges.Credentials, error) {
+			dec, code, err := s.repo.LoadDecryptedCredentials(ctx, j.OrganizationID, owner, "master_trader", j.ClientAccountID)
+			if err != nil || code != j.ExchangeCode || dec.Revision != j.CredentialRevision {
+				return exchanges.Credentials{}, fmt.Errorf("credential revision unavailable")
+			}
+			creds = exchanges.Credentials{APIKey: dec.APIKey, APISecret: dec.APISecret, Passphrase: dec.Passphrase}
+			return creds, nil
+		},
 		BeforeSubmit: func(ctx context.Context) error {
 			if s.registry.IsPaused(j.ExchangeCode) || s.IsOrgEmergencyStop(j.OrganizationID) || (s.cfg.TradingMode == config.ModeLive && !s.cfg.LiveTradingEnabled) {
 				return fmt.Errorf("stopped")
@@ -1196,7 +1225,7 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 					}
 				}
 			}
-			return s.repo.BeginSubmission(ctx, j, owner, string(s.cfg.TradingMode), dec.Revision)
+			return s.repo.BeginSubmission(ctx, j, owner, string(s.cfg.TradingMode), j.CredentialRevision)
 		},
 		PreviousQty: j.PreviousQty, PreviousAvg: j.PreviousAvg, PreviousFee: j.PreviousFee, ID: j.ID,
 		OrganizationID:  j.OrganizationID,
@@ -1217,10 +1246,11 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 		ExchangeOrderID: j.ExchangeOrderID,
 		AttemptNumber:   j.AttemptCount,
 		LeaseExpiresAt:  j.LeaseExpiresAt,
-		Credentials:     creds,
-		Status:          targetStatus,
+
+		Status: targetStatus,
 	})
 	if !ok {
+		defer done()
 		// Explicit enqueue failure handling: release lease and mark FAILED so it is retried safely
 		_ = s.repo.UpdateExecutionJobLifecycle(ctx, j.OrganizationID, owner, j.ID, string(execution.StatusFAILED),
 			j.ExchangeOrderID, decimal.Zero, decimal.Zero, j.RequestedQuantity, decimal.Zero,
@@ -1432,10 +1462,15 @@ func (s *Service) StopWorkers() {
 	s.pool.Stop()
 }
 
-func (s *Service) SetGlobalEmergencyStop(orgID, userID, role string, active bool, reason string) {
+func (s *Service) SetGlobalEmergencyStop(orgID, userID, role string, active bool, reason string) error {
 	if s.repo != nil && s.repo.IsAvailable() && orgID != "" {
 		if err := s.repo.SetOrganizationEmergencyStop(context.Background(), orgID, userID, role, active, reason); err != nil {
-			s.logger.Error("persist_emergency_stop_failed", "org_id", orgID, "error", err)
+			if active {
+				s.mu.Lock()
+				s.orgEmergencyStop[orgID] = true
+				s.mu.Unlock()
+			}
+			return fmt.Errorf("emergency stop persistence failed")
 		}
 	}
 	s.mu.Lock()
@@ -1454,6 +1489,7 @@ func (s *Service) SetGlobalEmergencyStop(orgID, userID, role string, active bool
 	s.recordAudit(orgID, userID, role, action, "organization", orgID, reason)
 	s.notif.Dispatch(orgID, userID, notifications.ChannelInApp, action, "Global Emergency Stop Updated", reason)
 	s.hub.Broadcast(orgID, "", "EMERGENCY_STOP", map[string]any{"active": active, "reason": reason})
+	return nil
 }
 
 func (s *Service) IsGlobalEmergencyStop() bool {
@@ -1599,6 +1635,7 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 		if err != nil {
 			return nil, fmt.Errorf("persist copy command & jobs: %w", err)
 		}
+		s.wake()
 		cmdResp.MasterTradeID = authMasterID
 		for i, aj := range authJobs {
 			if i < len(cmdResp.Jobs) {
@@ -1931,10 +1968,12 @@ func (s *Service) ToggleAutomatedTrading(orgID, userID, role, clientID, accountI
 	if s.repo != nil && s.repo.IsAvailable() {
 		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
 		defer cancel()
-		active, err := s.repo.Participation(ctx, orgID, userID, role, accountID, enabled)
+		active, consent, paused, err := s.repo.ChangeParticipation(ctx, orgID, userID, role, accountID, enabled)
 		if err != nil {
 			return nil, fmt.Errorf("could not save participation")
 		}
+		acct.ConsentGranted = consent
+		acct.OperatorPaused = paused
 		enabled = active
 	}
 	acct.AutomatedTrading = enabled
@@ -2083,4 +2122,23 @@ func matchesReduction(j repository.ClaimedExecutionJob, positions []exchanges.Po
 		matches++
 	}
 	return matches == 1
+}
+
+func (s *Service) SetLimits(ctx context.Context, org, user, role, client, id string, l repository.Limits) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	a := s.accounts[id]
+	if a == nil || a.OrganizationID != org || (role == "client" && a.ClientID != client) {
+		return fmt.Errorf("account unavailable")
+	}
+	if err := s.repo.SetLimits(ctx, org, user, role, id, l); err != nil {
+		return err
+	}
+	a.RiskLimits.MaxQtyPerTrade = l.Quantity
+	a.RiskLimits.MaxOrderValueUSDT = l.Value
+	a.RiskLimits.MaxDailyLossUSDT = l.Loss
+	a.RiskLimits.MaxLeverage = l.Leverage
+	a.RiskLimits.RiskProtectionEnabled = true
+	a.CopyBuy, a.CopySell, a.CopyExit, a.AllowSpot, a.AllowDerivatives = l.Buy, l.Sell, l.Exit, l.Spot, l.Derivatives
+	return nil
 }
