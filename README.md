@@ -1,6 +1,6 @@
 # Multi-Client Automated Crypto Trading Platform
 
-A production-oriented, multi-tenant, multi-client automated cryptocurrency trading platform enabling one **Master Trader** to distribute **BUY**, **SELL**, and **EXIT** instructions concurrently across multiple independently authorized client exchange accounts, with account-level risk validation, durable job execution, real-time WebSocket monitoring, latency analytics, immutable P&L accounting, and automated reporting.
+ApexSync observes trades placed on the master exchange and distributes eligible copies through bounded workers. The dashboard manages account access, risk and monitoring. See [local verification](docs/IMPLEMENTATION_STATUS.md) and [live release blockers](docs/PRODUCTION_READINESS.md).
 
 ## Architecture Overview
 
@@ -20,7 +20,7 @@ A production-oriented, multi-tenant, multi-client automated cryptocurrency tradi
    ```bash
    cp .env.example .env
    ```
-2. Apply Supabase/PostgreSQL migrations in `supabase/migrations/` in order (`001` through `004`).
+2. Follow [database setup](docs/DEPLOYMENT.md) through 015, including the pre-009 compatibility step. Export the configured backend variables in the API shell and provide only public Vite settings to the frontend.
 3. Start the Go backend:
    ```bash
    cd backend

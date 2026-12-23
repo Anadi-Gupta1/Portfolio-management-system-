@@ -12,7 +12,10 @@ All exchange adapters implement `exchanges.ExchangeAdapter` (`backend/internal/e
   - `POST` requests: `timestamp` (ms) in compact JSON body; HMAC-SHA256 hex digest over exact JSON body
   - Listen key: `POST /v1/retail/listen-key` with `timestamp` in signed JSON body
 - **Documented Socket.IO Events Handled**: `newOrder`, `orderFilled`, `orderPartiallyFilled`, `orderCancelled`, `orderFailed`, `updateOrder`, `newTrade`, `newPosition`, `updatePosition`, `closePosition`, `sessionExpired`
-- **Capabilities**: Spot & Futures, Market/Limit, Reduce-Only, ClientOrderID. Margin unsupported.
+- The adapter advertises Spot, Futures, Market, Limit and Reduce-Only. Those flags describe implementation paths. Product access and sizing rules require exchange verification.
+- A signed open-orders response establishes read access only. Trading permission, disabled withdrawals and available funds require separate evidence. Caller-chosen order identifiers remain unverified. The adapter reports `SupportsClientOrderID=false`. **LIVE Shark copying stays blocked.**
+- Only Shark has a master listener. The other adapters below do not add master feeds. PAPER submissions go to a mock. A configured listener can still connect to the master exchange.
+- Before a pilot, verify key scopes, available balance, symbol precision, position mode, partial fills, reconnect backfill and independent order lookup after an ambiguous response. Preserve unresolved attempts for investigation.
 
 ## 2. Binance Spot (`binance.go`)
 - **Official Docs**: https://developers.binance.com/docs/binance-spot-api-docs/rest-api

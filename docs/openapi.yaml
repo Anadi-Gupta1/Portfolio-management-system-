@@ -19,10 +19,10 @@ paths:
           description: Service and dependencies are ready
   /auth/login:
     post:
-      summary: Authenticate user
+      summary: Development DEMO login
       responses:
         '200':
-          description: JWT issued
+          description: Demo session
   /dashboard:
     get:
       summary: Consolidated dashboard metrics
@@ -35,18 +35,12 @@ paths:
       responses:
         '200':
           description: List of client accounts
-  /trading/preview:
-    post:
-      summary: Pre-trade risk and sizing preview
+  /auth/me:
+    get:
+      summary: Get the authenticated membership
       responses:
         '200':
-          description: Account-wise preview
-  /trading/execute:
-    post:
-      summary: Execute Master BUY/SELL/EXIT across eligible client accounts
-      responses:
-        '202':
-          description: Dispatched to parallel worker pool
+          description: Current user and role
   /trading/emergency-stop:
     post:
       summary: Activate or deactivate global emergency stop

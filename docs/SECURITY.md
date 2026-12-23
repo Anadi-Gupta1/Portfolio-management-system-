@@ -1,11 +1,9 @@
-# Security Architecture
+# Security and authorization
 
-1. **Authentication**: JWT verification with `iss`, `aud`, and `exp` validation. MFA and step-up authentication supported.
-2. **Authorization & Multi-Tenancy**: RBAC (`master_trader`, `client`, `platform_admin`) enforced in Go middleware AND PostgreSQL Row Level Security (`002_rls_policies.sql`) via transaction-scoped `SET LOCAL` tenant context.
-3. **Exchange API Credentials**:
-   - Never request or store exchange login passwords.
-   - Withdrawal permissions must be disabled (`withdrawal_disabled_verified = true`).
-   - Encrypted at rest using AES-256-GCM envelope encryption (`backend/internal/security/crypto.go`).
-   - Masked on display (`shrk_****_9a2f`); full secrets are never returned or logged.
-4. **API Hardening**: Security headers (`X-Frame-Options: DENY`, `nosniff`, `no-store`), strict CORS allowlist, per-IP rate limiting, 1 MB request size limit, request timeouts, and panic recovery without stack trace exposure.
-5. **Key Hygiene**: Only `VITE_SUPABASE_PUBLISHABLE_KEY` may be exposed in frontend; `SUPABASE_SECRET_KEY` and `CREDENTIAL_MASTER_KEY_B64` remain strictly server-side.
+The API uses the configured Supabase Auth user endpoint to authenticate the exact bearer and match its subject before looking up active membership. AAL2, the authenticated role, expected issuer and a current expiration are required for all protected non-demo routes. Claims parsed before verification are rejection filters only. The API does not trust a role supplied by the browser. The optional X-Organization header selects among active memberships. WebSocket clients authenticate in the first frame and undergo periodic checks at 25-second intervals. A membership change can take that long to close a socket.
+
+Only development or test DEMO accepts local authentication. Browser session state is in memory. Match the backend and frontend project URLs. Use TLS and a narrow origin list. Keep privileged database access, encryption keys and provider credentials outside the frontend. Keep the server-only database role separate from browser roles. Verify grants in a staging copy because the local integration fixture used a database owner. The background claim queries operate across organizations within a mode and require trusted server access.
+
+Clients own connection secrets and consent. Operators can pause copying and tighten risk controls. Replacing keys serializes on the client account. AES-256-GCM authenticates both the data and wrapped DEK with a canonical JSON context. Format 1 uses the original decoding path. A format 2 authentication error never falls back to format 1. Store the KEK separately from backups. Losing it makes records unreadable. Credential revision is independent of a KEK rollover.
+
+For a legacy upgrade, preserve a restorable snapshot and the original KEK. Reconnect as the account owner and confirm the new format, revision and successful read in isolated staging before retiring old material. Treat an ownership mismatch as a blocked account. No automated bulk conversion or KEK rollover is included. Verify hosted Auth against the [Supabase TOTP flow](https://supabase.com/docs/guides/auth/auth-mfa/totp) before use.

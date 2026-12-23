@@ -1,54 +1,15 @@
-# System Architecture
+# ApexSync architecture
 
-## 1. Architectural Style
+The master trades on the exchange. React controls connections, consent, limits, monitoring and reports. Gin handles authenticated API calls and WebSocket sessions. PostgreSQL stores membership, keys, events, jobs, attempts and confirmations. The API process runs the existing listener and execution pool. The separate report worker processes daily summaries.
 
-The platform is built as a **modular monolith** in Go with clean internal package boundaries, backed by **Supabase PostgreSQL**, and paired with a **React + Vite + TypeScript** single-page application.
+## Exchange to client
 
-This avoids premature microservice complexity while preserving strict domain boundaries so high-throughput modules (such as `execution` or `reconciliation`) can be extracted into standalone services if scale demands.
+1. The Shark listener parses stream events and reconciles with REST. A cumulative fill contributes only its uncopied delta. Event identity and per-client jobs survive restarts.
+2. A client owns its credential and consent. Operators can pause copying and tighten limits. Bounded refresh checks account evidence separately from the event path. Missing or stale evidence prevents submission.
+3. Local wakeups signal the queue after commits and completions. Polling covers missed signals. Workers claim leased jobs, wait for exchange capacity and check the current credential revision and eligibility. A submission attempt must be durable before exchange I/O.
+4. Uncertain submissions require lookup. An expired claim cannot complete on behalf of a newer lease. Unknown outcomes require investigation when exchange identity is insufficient.
+5. Confirmation changes update net managed positions by account, market and symbol. Restored books bound reductions. Fees retain their original currency. See [position limitations](WORKFLOW_ALIGNMENT.md) before using mixed accounts.
 
-## 2. Logical Components
+## Observability
 
-```
-+-------------------------------------------------------------------+
-|                   REACT + VITE + TYPESCRIPT SPA                   |
-|  Master Terminal | Client Portal | Live Monitor | Risk | PnL      |
-+---------------------------------+---------------------------------+
-                                  | HTTPS REST (/api/v1) + WSS (/ws)
-                                  v
-+-------------------------------------------------------------------+
-|                        GO / GIN API GATEWAY                       |
-|  RequestID | Logging | CORS | RateLimit | Auth (JWT) | RBAC      |
-+---------------------------------+---------------------------------+
-                                  |
-         +------------------------+------------------------+
-         v                        v                        v
-+-----------------+    +--------------------+    +-----------------+
-| Orchestration   |    | Risk Management    |    | PnL & Reporting |
-| Engine          |--->| Engine             |    | Engine          |
-+--------+--------+    +--------------------+    +-----------------+
-         | Atomic DB Tx (master_trade_commands + execution_jobs + outbox)
-         v
-+-------------------------------------------------------------------+
-|                DURABLE POSTGRESQL JOB QUEUE (FOR UPDATE SKIP LOCKED) |
-+---------------------------------+---------------------------------+
-                                  |
-                                  v
-+-------------------------------------------------------------------+
-|                 BOUNDED PARALLEL WORKER POOL                      |
-|  Per-Exchange Semaphores | Per-Account Locks | Circuit Breakers   |
-+--------+------------------------+------------------------+--------+
-         |                        |                        |
-         v                        v                        v
-+-----------------+    +--------------------+    +-----------------+
-| Shark Exchange  |    | Paper / Mock       |    | Future Adapters |
-| Adapter         |    | Adapter            |    | (Binance/Bybit) |
-+-----------------+    +--------------------+    +-----------------+
-```
-
-## 3. Core Design Invariants
-
-1. **Trade Distribution != Exchange Execution**: Parallel submission dispatches jobs concurrently, but each exchange account has independent fill times, prices, and error states.
-2. **Idempotency & Safe Retries**: Every execution job carries a deterministic `idempotency_key` and `client_order_id`. Uncertain timeouts transition to `UNKNOWN` / `RECONCILIATION_REQUIRED` and query the exchange before any retry.
-3. **Decimal-Safe Precision**: All financial quantities, prices, fees, and P&L values use `NUMERIC(28, 10)` in PostgreSQL and string-backed decimal math in Go and TypeScript.
-4. **Least-Privilege Multi-Tenancy**: Organization and client ownership are enforced in both Go authorization middleware and PostgreSQL Row Level Security (RLS).
-5. **Defense in Depth**: Exchange API secrets are encrypted with AES-256-GCM envelope encryption, never logged, and never returned to the frontend after creation.
+WebSocket and HTTP access use server-resolved membership. Session latency samples, per-event dispatch spread and device UTC time help diagnose delays. A dispatch timestamp records an attempt. Only exchange evidence can confirm a fill. The daily worker reads completed UTC days and tracks delivery attempts independently of execution.
