@@ -48,6 +48,8 @@ export interface ClientAccount {
 }
 
 export interface ExecutionJobResult {
+  order_type?: string;
+  reduce_only?: boolean;
   job_id: string;
   master_trade_id: string;
   account_id: string;
@@ -207,7 +209,7 @@ export const tradingApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
-  syncAccount: (id: string) => apiRequest<{updated:boolean}>(`/accounts/${id}/sync`, {method:'POST'}),
+  syncAccount: (id: string) => apiRequest<{updated:boolean}>(`/accounts/${id}/sync`, {method:'POST',timeoutMs:18000}),
   connectAccountAPI: (
     accountId: string,
     payload: { exchange_code: string; api_key: string; api_secret: string; passphrase?: string },

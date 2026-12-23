@@ -11,7 +11,9 @@ import { MasterCopyMonitorPage } from '@/pages/MasterCopyMonitorPage';
 import { ClientsPage } from '@/pages/ClientsPage';
 import { ExchangesPage } from '@/pages/ExchangesPage';
 import { LiveMonitorPage, OrdersTradesPage, OpenPositionsPage } from '@/pages/MonitorOrdersPositionsPage';
-import { RiskManagementPage, LatencyAnalyticsPage, ProfitLossPage } from '@/pages/RiskLatencyPnlPage';
+import { RiskManagementPage } from '@/pages/RiskManagementPage';
+import { LatencyAnalyticsPage } from '@/pages/LatencyAnalyticsPage';
+import { ProfitLossPage } from '@/pages/ProfitLossPage';
 import { ReportsPage, NotificationsPage, AuditLogsPage, SettingsPage } from '@/pages/OperationsPages';
 
 const queryClient = new QueryClient({

@@ -5,7 +5,17 @@ import { useAppStore } from '@/stores/useAppStore';
 import { tradingApi, type ClientAccount } from '@/lib/tradingApi';
 import { INITIAL_DEMO_ACCOUNTS } from '@/lib/demoFallback';
 import { formatUSDT } from '@/lib/decimal';
-import { Badge, Button, Card, CardContent, CardHeader, CardTitle, ConfirmDialog, Input, Switch } from '@/components/ui/Primitives';
+import {
+  Badge,
+  Button,
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+  ConfirmDialog,
+  Input,
+  Switch,
+} from '@/components/ui/Primitives';
 
 export const ClientsPage: React.FC = () => {
   const { user, accessToken, addToast } = useAppStore();
@@ -43,15 +53,20 @@ export const ClientsPage: React.FC = () => {
     setRefreshing(id);
     try {
       await tradingApi.syncAccount(id);
-      addToast({title:'Account refreshed',variant:'default'});
+      addToast({ title: 'Account refreshed', variant: 'default' });
     } catch {
-      addToast({title:'Refresh unavailable',description:'Check the exchange connection and try again.',variant:'error'});
+      addToast({
+        title: 'Refresh unavailable',
+        description: 'Check the exchange connection and try again.',
+        variant: 'error',
+      });
     } finally {
-      await queryClient.invalidateQueries({queryKey:['accounts']});
+      await queryClient.invalidateQueries({ queryKey: ['accounts'] });
       setRefreshing('');
     }
   };
-  const rotating = !!connectTarget?.api_key_masked && connectTarget.connection_status !== 'REVOKED' && !isDemoToken;
+  const rotating =
+    !!connectTarget?.api_key_masked && connectTarget.connection_status !== 'REVOKED' && !isDemoToken;
   const { data: fetchedAccounts = [] } = useQuery({
     queryKey: ['accounts'],
     refetchInterval: isDemoToken ? false : 30000,
@@ -64,13 +79,17 @@ export const ClientsPage: React.FC = () => {
       .filter((a) => (user?.role === 'client' && user.client_id ? a.client_id === user.client_id : true))
       .filter((a) => (statusFilter === 'ALL' ? true : a.connection_status === statusFilter))
       .filter((a) =>
-        `${a.client_name} ${a.client_id} ${a.exchange_code}`.toLowerCase().includes(search.toLowerCase()),
+        `${a.client_name} ${a.client_id} ${a.exchange_code}`
+          .toLowerCase()
+          .includes(search.toLowerCase()),
       );
   }, [baseAccounts, user, statusFilter, search]);
 
   const handleToggleAuto = async (acct: ClientAccount, nextVal: boolean) => {
     if (isDemoToken) {
-      setDemoAccounts((prev) => prev.map((a) => (a.id === acct.id ? { ...a, automated_trading_enabled: nextVal } : a)));
+      setDemoAccounts((prev) =>
+        prev.map((a) => (a.id === acct.id ? { ...a, automated_trading_enabled: nextVal } : a)),
+      );
       addToast({
         title: `${acct.client_name}: Automated Trading ${nextVal ? 'Enabled' : 'Disabled'}`,
         variant: nextVal ? 'success' : 'warning',
@@ -82,7 +101,11 @@ export const ClientsPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       addToast({ title: `Updated ${acct.client_name}`, variant: 'success' });
     } catch (err) {
-      addToast({ title: 'Update Failed', description: err instanceof Error ? err.message : 'Error', variant: 'error' });
+      addToast({
+        title: 'Update Failed',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'error',
+      });
     }
   };
 
@@ -91,10 +114,15 @@ export const ClientsPage: React.FC = () => {
     if (isDemoToken) {
       setDemoAccounts((prev) =>
         prev.map((a) =>
-          a.id === revokeTarget.id ? { ...a, connection_status: 'REVOKED', automated_trading_enabled: false } : a,
+          a.id === revokeTarget.id
+            ? { ...a, connection_status: 'REVOKED', automated_trading_enabled: false }
+            : a,
         ),
       );
-      addToast({ title: `API Access Revoked (DEMO) for ${revokeTarget.client_name}`, variant: 'warning' });
+      addToast({
+        title: `API Access Revoked (DEMO) for ${revokeTarget.client_name}`,
+        variant: 'warning',
+      });
       setRevokeTarget(null);
       return;
     }
@@ -103,7 +131,11 @@ export const ClientsPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       addToast({ title: `API Access Revoked for ${revokeTarget.client_name}`, variant: 'warning' });
     } catch (err) {
-      addToast({ title: 'Revoke Failed', description: err instanceof Error ? err.message : 'Error', variant: 'error' });
+      addToast({
+        title: 'Revoke Failed',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'error',
+      });
     } finally {
       setRevokeTarget(null);
     }
@@ -115,7 +147,9 @@ export const ClientsPage: React.FC = () => {
       addToast({ title: 'Name, client code, and email are required', variant: 'error' });
       return;
     }
-    const label = newClient.account_label.trim() || `${newClient.exchange_code.toUpperCase()} - ${newClient.client_code}`;
+    const label =
+      newClient.account_label.trim() ||
+      `${newClient.exchange_code.toUpperCase()} - ${newClient.client_code}`;
     if (isDemoToken) {
       const created: ClientAccount = {
         id: `acct-${Date.now()}`,
@@ -162,16 +196,28 @@ export const ClientsPage: React.FC = () => {
       setDemoAccounts((prev) => [created, ...prev]);
       setAddOpen(false);
       setConnectTarget(created);
-      addToast({ title: 'Client created (DEMO)', description: 'Status is PENDING until API credentials are validated.', variant: 'default' });
+      addToast({
+        title: 'Client created (DEMO)',
+        description: 'Status is PENDING until API credentials are validated.',
+        variant: 'default',
+      });
       return;
     }
     try {
       await tradingApi.createClient({ ...newClient, account_label: label });
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       setAddOpen(false);
-      addToast({ title: 'Client created', description: 'The client can sign in and connect their own exchange account.', variant: 'default' });
+      addToast({
+        title: 'Client created',
+        description: 'The client can sign in and connect their own exchange account.',
+        variant: 'default',
+      });
     } catch (err) {
-      addToast({ title: 'Failed to create client', description: err instanceof Error ? err.message : 'Error', variant: 'error' });
+      addToast({
+        title: 'Failed to create client',
+        description: err instanceof Error ? err.message : 'Error',
+        variant: 'error',
+      });
     }
   };
 
@@ -184,22 +230,31 @@ export const ClientsPage: React.FC = () => {
       return;
     }
     if (isDemoToken) {
-      setConnectError('Cannot genuinely authenticate exchange API credentials in DEMO mode. Connect to the live Go backend to validate against the exchange.');
+      setConnectError(
+        'Cannot genuinely authenticate exchange API credentials in DEMO mode. Connect to the live Go backend to validate against the exchange.',
+      );
       return;
     }
     setConnecting(true);
     try {
-      await tradingApi.connectAccountAPI(connectTarget.id, {
-        exchange_code: connectTarget.exchange_code,
-        api_key: creds.api_key,
-        api_secret: creds.api_secret,
-        passphrase: creds.passphrase || undefined,
-      }, rotating);
+      await tradingApi.connectAccountAPI(
+        connectTarget.id,
+        {
+          exchange_code: connectTarget.exchange_code,
+          api_key: creds.api_key,
+          api_secret: creds.api_secret,
+          passphrase: creds.passphrase || undefined,
+        },
+        rotating,
+      );
       setCreds({ api_key: '', api_secret: '', passphrase: '' });
       setConnectTarget(null);
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       addToast({
-        title: user?.trading_mode==='PAPER' ? 'Paper connection saved · simulated validation' : 'Exchange connection saved',
+        title:
+          user?.trading_mode === 'PAPER'
+            ? 'Paper connection saved · simulated validation'
+            : 'Exchange connection saved',
         description: `Check permissions and available funds before enabling replication on ${connectTarget.exchange_code.toUpperCase()}.`,
         variant: 'success',
       });
@@ -257,7 +312,9 @@ export const ClientsPage: React.FC = () => {
                 <th className="py-2.5 pr-4 font-medium">Client</th>
                 <th className="py-2.5 pr-4 font-medium">Exchange</th>
                 <th className="py-2.5 pr-4 font-medium">Connection</th>
-                <th className="py-2.5 pr-4 font-medium">{user?.role==='client' ? 'Copy consent' : 'Operator pause'}</th>
+                <th className="py-2.5 pr-4 font-medium">
+                  {user?.role === 'client' ? 'Copy consent' : 'Operator pause'}
+                </th>
                 <th className="py-2.5 pr-4 font-medium">Available Balance</th>
                 <th className="py-2.5 pr-4 font-medium">Daily P&L</th>
                 <th className="py-2.5 pr-4 font-medium">Trades</th>
@@ -275,19 +332,52 @@ export const ClientsPage: React.FC = () => {
                   <td className="py-3 pr-4">
                     <Badge variant={a.connection_status === 'CONNECTED' ? 'success' : 'destructive'}>
                       {a.connection_status}
-                    </Badge><div className="mt-1 text-[11px] text-muted-foreground">{a.permission_status}</div>
-                    {a.sync_state && <div className="mt-1 text-[11px]">{a.sync_state.replaceAll('_',' ')} · {Date.parse(a.last_sync_at)>0 ? new Date(a.last_sync_at).toLocaleTimeString() : 'Never synced'}</div>}
+                    </Badge>
+                    <div className="mt-1 text-[11px] text-muted-foreground">{a.permission_status}</div>
+                    {a.sync_state && (
+                      <div className="mt-1 text-[11px]">
+                        {a.sync_state.replace(/_/g, ' ')} ·{' '}
+                        {Date.parse(a.last_sync_at) > 0
+                          ? new Date(a.last_sync_at).toLocaleTimeString()
+                          : 'Never synced'}
+                      </div>
+                    )}
                   </td>
                   <td className="py-3 pr-4">
                     <Switch
-                      checked={isDemoToken ? a.automated_trading_enabled : user?.role==='client' ? !!a.consent_granted : !!a.operator_paused}
-                      onCheckedChange={(val) => handleToggleAuto(a, !isDemoToken && user?.role!=='client' ? !val : val)}
-                      ariaLabel={`${user?.role==='client' ? 'Copy consent' : 'Operator pause'} for ${a.client_name}`}
+                      checked={
+                        isDemoToken
+                          ? a.automated_trading_enabled
+                          : user?.role === 'client'
+                            ? !!a.consent_granted
+                            : !!a.operator_paused
+                      }
+                      onCheckedChange={(val) =>
+                        handleToggleAuto(a, !isDemoToken && user?.role !== 'client' ? !val : val)
+                      }
+                      ariaLabel={`${user?.role === 'client' ? 'Copy consent' : 'Operator pause'} for ${a.client_name}`}
                     />
-                    {!isDemoToken && <div className="mt-1 text-[11px] text-muted-foreground">{!a.consent_granted ? 'Awaiting consent' : a.operator_paused ? 'Paused by operator' : !a.withdrawal_disabled || a.permission_status!=='READ_TRADE' || !a.balance_available ? 'Readiness unverified' : 'Authorized'}</div>}
+                    {!isDemoToken && (
+                      <div className="mt-1 text-[11px] text-muted-foreground">
+                        {!a.consent_granted
+                          ? 'Awaiting consent'
+                          : a.operator_paused
+                            ? 'Paused by operator'
+                            : a.sync_state !== 'SYNCED' ||
+                                !a.withdrawal_disabled ||
+                                a.permission_status !== 'READ_TRADE' ||
+                                !a.balance_available
+                              ? 'Readiness unverified'
+                              : 'Authorized'}
+                      </div>
+                    )}
                   </td>
-                  <td className="py-3 pr-4">{a.balance_available===false ? 'Unavailable' : formatUSDT(a.available_balance)}</td>
-                  <td className={`py-3 pr-4 font-medium ${Number(a.daily_realized_pnl) >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}>
+                  <td className="py-3 pr-4">
+                    {a.balance_available === false ? 'Unavailable' : formatUSDT(a.available_balance)}
+                  </td>
+                  <td
+                    className={`py-3 pr-4 font-medium ${Number(a.daily_realized_pnl) >= 0 ? 'text-emerald-500' : 'text-rose-500'}`}
+                  >
                     {formatUSDT(a.daily_realized_pnl)}
                   </td>
                   <td className="py-3 pr-4">{a.trades_today}</td>
@@ -295,11 +385,29 @@ export const ClientsPage: React.FC = () => {
                     <Button size="sm" variant="outline" onClick={() => setSelectedAccount(a)}>
                       <Eye className="h-3.5 w-3.5" /> View
                     </Button>
-                    {!isDemoToken && a.api_key_masked && a.connection_status !== 'REVOKED' &&
-                      <Button size="sm" variant="outline" disabled={!!refreshing || a.sync_state==='SYNCING'} onClick={()=>refresh(a.id)}>{refreshing===a.id ? 'Refreshing…' : 'Refresh'}</Button>}
+                    {!isDemoToken && a.api_key_masked && a.connection_status !== 'REVOKED' && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={!!refreshing || a.sync_state === 'SYNCING'}
+                        onClick={() => refresh(a.id)}
+                      >
+                        {refreshing === a.id ? 'Refreshing…' : 'Refresh'}
+                      </Button>
+                    )}
                     {(user?.role === 'client' || isDemoToken) && (
-                      <Button size="sm" variant="secondary" onClick={() => { setConnectError(null); setConnectTarget(a); }}>
-                        <KeyRound className="h-3.5 w-3.5" /> {!isDemoToken && a.api_key_masked && a.connection_status!=='REVOKED' ? 'Rotate key' : 'Connect API'}
+                      <Button
+                        size="sm"
+                        variant="secondary"
+                        onClick={() => {
+                          setConnectError(null);
+                          setConnectTarget(a);
+                        }}
+                      >
+                        <KeyRound className="h-3.5 w-3.5" />{' '}
+                        {!isDemoToken && a.api_key_masked && a.connection_status !== 'REVOKED'
+                          ? 'Rotate key'
+                          : 'Connect API'}
                       </Button>
                     )}
                     <Button size="sm" variant="destructive" onClick={() => setRevokeTarget(a)}>
@@ -317,15 +425,38 @@ export const ClientsPage: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <Card className="w-full max-w-lg">
             <CardHeader>
-              <CardTitle>{selectedAccount.client_name} — {selectedAccount.account_label}</CardTitle>
+              <CardTitle>
+                {selectedAccount.client_name} — {selectedAccount.account_label}
+              </CardTitle>
             </CardHeader>
             <CardContent className="space-y-2 text-xs">
-              <div className="flex justify-between"><span>API Key (Masked):</span><span className="font-mono">{selectedAccount.api_key_masked}</span></div>
-              <div className="flex justify-between"><span>Permissions:</span><span>{selectedAccount.permission_status} · {selectedAccount.withdrawal_disabled ? 'Withdrawals disabled' : 'Withdrawals unverified'}</span></div>
-              <div className="flex justify-between"><span>Sizing Mode:</span><span>{selectedAccount.sizing_mode} ({selectedAccount.master_multiplier}x)</span></div>
-              <div className="flex justify-between"><span>Max Order Value:</span><span>{formatUSDT(selectedAccount.risk_limits.max_order_value_usdt)}</span></div>
+              <div className="flex justify-between">
+                <span>API Key (Masked):</span>
+                <span className="font-mono">{selectedAccount.api_key_masked}</span>
+              </div>
+              <div className="flex justify-between">
+                <span>Permissions:</span>
+                <span>
+                  {selectedAccount.permission_status} ·{' '}
+                  {selectedAccount.withdrawal_disabled
+                    ? 'Withdrawals disabled'
+                    : 'Withdrawals unverified'}
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Sizing Mode:</span>
+                <span>
+                  {selectedAccount.sizing_mode} ({selectedAccount.master_multiplier}x)
+                </span>
+              </div>
+              <div className="flex justify-between">
+                <span>Max Order Value:</span>
+                <span>{formatUSDT(selectedAccount.risk_limits.max_order_value_usdt)}</span>
+              </div>
               <div className="pt-3 flex justify-end">
-                <Button size="sm" onClick={() => setSelectedAccount(null)}>Close</Button>
+                <Button size="sm" onClick={() => setSelectedAccount(null)}>
+                  Close
+                </Button>
               </div>
             </CardContent>
           </Card>
@@ -342,38 +473,74 @@ export const ClientsPage: React.FC = () => {
               <form onSubmit={handleCreateClient} className="grid grid-cols-2 gap-3 text-xs">
                 <div className="col-span-2">
                   <label className="mb-1 block font-medium">Client Full Name</label>
-                  <Input value={newClient.display_name} onChange={(e) => setNewClient({ ...newClient, display_name: e.target.value })} placeholder="e.g. Rohan Kapoor" />
+                  <Input
+                    value={newClient.display_name}
+                    onChange={(e) => setNewClient({ ...newClient, display_name: e.target.value })}
+                    placeholder="e.g. Rohan Kapoor"
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block font-medium">Internal Client ID</label>
-                  <Input value={newClient.client_code} onChange={(e) => setNewClient({ ...newClient, client_code: e.target.value })} placeholder="CL-101" />
+                  <Input
+                    value={newClient.client_code}
+                    onChange={(e) => setNewClient({ ...newClient, client_code: e.target.value })}
+                    placeholder="CL-101"
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block font-medium">Email</label>
-                  <Input type="email" value={newClient.email} onChange={(e) => setNewClient({ ...newClient, email: e.target.value })} placeholder="client@domain.com" />
+                  <Input
+                    type="email"
+                    value={newClient.email}
+                    onChange={(e) => setNewClient({ ...newClient, email: e.target.value })}
+                    placeholder="client@domain.com"
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block font-medium">Exchange (v1 Copy Trading)</label>
                   <select
                     value={newClient.exchange_code}
-                    onChange={(e) => setNewClient({ ...newClient, exchange_code: e.target.value as 'shark' | 'binance' | 'bybit' | 'okx' })}
+                    onChange={(e) =>
+                      setNewClient({
+                        ...newClient,
+                        exchange_code: e.target.value as 'shark' | 'binance' | 'bybit' | 'okx',
+                      })
+                    }
                     className="h-9 w-full rounded-lg border border-border bg-background px-3 text-xs"
                   >
                     <option value="shark">Shark Exchange (Supported)</option>
-                    <option value="binance" disabled>Binance — Disabled (Must match Master SharkExchange)</option>
-                    <option value="bybit" disabled>Bybit — Disabled (Must match Master SharkExchange)</option>
-                    <option value="okx" disabled>OKX — Disabled (Must match Master SharkExchange)</option>
+                    <option value="binance" disabled>
+                      Binance — Disabled (Must match Master SharkExchange)
+                    </option>
+                    <option value="bybit" disabled>
+                      Bybit — Disabled (Must match Master SharkExchange)
+                    </option>
+                    <option value="okx" disabled>
+                      OKX — Disabled (Must match Master SharkExchange)
+                    </option>
                   </select>
                 </div>
                 <div>
                   <label className="mb-1 block font-medium">Account Label</label>
-                  <Input value={newClient.account_label} onChange={(e) => setNewClient({ ...newClient, account_label: e.target.value })} placeholder="Primary Trading Acct" />
+                  <Input
+                    value={newClient.account_label}
+                    onChange={(e) => setNewClient({ ...newClient, account_label: e.target.value })}
+                    placeholder="Primary Trading Acct"
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block font-medium">Sizing Mode</label>
                   <select
                     value={newClient.sizing_mode}
-                    onChange={(e) => setNewClient({ ...newClient, sizing_mode: e.target.value as 'FIXED_QUANTITY' | 'MASTER_MULTIPLIER' | 'ALLOCATION_PERCENTAGE' })}
+                    onChange={(e) =>
+                      setNewClient({
+                        ...newClient,
+                        sizing_mode: e.target.value as
+                          | 'FIXED_QUANTITY'
+                          | 'MASTER_MULTIPLIER'
+                          | 'ALLOCATION_PERCENTAGE',
+                      })
+                    }
                     className="h-9 w-full rounded-lg border border-border bg-background px-3 text-xs"
                   >
                     <option value="MASTER_MULTIPLIER">Master Multiplier</option>
@@ -383,18 +550,31 @@ export const ClientsPage: React.FC = () => {
                 </div>
                 <div>
                   <label className="mb-1 block font-medium">Master Multiplier</label>
-                  <Input value={newClient.master_multiplier} onChange={(e) => setNewClient({ ...newClient, master_multiplier: e.target.value })} />
+                  <Input
+                    value={newClient.master_multiplier}
+                    onChange={(e) => setNewClient({ ...newClient, master_multiplier: e.target.value })}
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block font-medium">Max Order Value (USDT)</label>
-                  <Input value={newClient.max_order_value_usdt} onChange={(e) => setNewClient({ ...newClient, max_order_value_usdt: e.target.value })} />
+                  <Input
+                    value={newClient.max_order_value_usdt}
+                    onChange={(e) =>
+                      setNewClient({ ...newClient, max_order_value_usdt: e.target.value })
+                    }
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block font-medium">Max Daily Loss (USDT)</label>
-                  <Input value={newClient.max_daily_loss_usdt} onChange={(e) => setNewClient({ ...newClient, max_daily_loss_usdt: e.target.value })} />
+                  <Input
+                    value={newClient.max_daily_loss_usdt}
+                    onChange={(e) => setNewClient({ ...newClient, max_daily_loss_usdt: e.target.value })}
+                  />
                 </div>
                 <div className="col-span-2 flex justify-end gap-2 pt-2">
-                  <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>Cancel</Button>
+                  <Button type="button" variant="outline" onClick={() => setAddOpen(false)}>
+                    Cancel
+                  </Button>
                   <Button type="submit">Create & Proceed to API Setup</Button>
                 </div>
               </form>
@@ -407,35 +587,65 @@ export const ClientsPage: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <Card className="w-full max-w-md">
             <CardHeader>
-              <CardTitle>{rotating ? 'Rotate key for' : 'Connect'} {connectTarget.exchange_code.toUpperCase()} API — {connectTarget.client_name}</CardTitle>
+              <CardTitle>
+                {rotating ? 'Rotate key for' : 'Connect'} {connectTarget.exchange_code.toUpperCase()} API
+                — {connectTarget.client_name}
+              </CardTitle>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleConnectAPI} className="space-y-3 text-xs">
                 <p className="text-muted-foreground">
-                  Credentials are authenticated against {connectTarget.exchange_code.toUpperCase()} server-side before saving. Never enter an exchange login password. Withdrawals must be disabled.
+                  Credentials are authenticated against {connectTarget.exchange_code.toUpperCase()}{' '}
+                  server-side before saving. Never enter an exchange login password. Withdrawals must be
+                  disabled.
                 </p>
                 {connectError && (
-                  <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-500" role="alert">
+                  <div
+                    className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-rose-500"
+                    role="alert"
+                  >
                     {connectError}
                   </div>
                 )}
                 <div>
                   <label className="mb-1 block font-medium">API Key</label>
-                  <Input value={creds.api_key} onChange={(e) => setCreds({ ...creds, api_key: e.target.value })} />
+                  <Input
+                    value={creds.api_key}
+                    onChange={(e) => setCreds({ ...creds, api_key: e.target.value })}
+                  />
                 </div>
                 <div>
                   <label className="mb-1 block font-medium">API Secret</label>
-                  <Input type="password" value={creds.api_secret} onChange={(e) => setCreds({ ...creds, api_secret: e.target.value })} />
+                  <Input
+                    type="password"
+                    value={creds.api_secret}
+                    onChange={(e) => setCreds({ ...creds, api_secret: e.target.value })}
+                  />
                 </div>
                 {connectTarget.exchange_code === 'okx' && (
                   <div>
                     <label className="mb-1 block font-medium">OKX Passphrase</label>
-                    <Input type="password" value={creds.passphrase} onChange={(e) => setCreds({ ...creds, passphrase: e.target.value })} />
+                    <Input
+                      type="password"
+                      value={creds.passphrase}
+                      onChange={(e) => setCreds({ ...creds, passphrase: e.target.value })}
+                    />
                   </div>
                 )}
                 <div className="flex justify-end gap-2 pt-2">
-                  <Button type="button" variant="outline" onClick={() => {setCreds({api_key:'',api_secret:'',passphrase:''});setConnectTarget(null);}}>Cancel</Button>
-                  <Button type="submit" disabled={connecting}>{connecting ? 'Validating...' : 'Validate & Encrypt'}</Button>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => {
+                      setCreds({ api_key: '', api_secret: '', passphrase: '' });
+                      setConnectTarget(null);
+                    }}
+                  >
+                    Cancel
+                  </Button>
+                  <Button type="submit" disabled={connecting}>
+                    {connecting ? 'Validating...' : 'Validate & Encrypt'}
+                  </Button>
                 </div>
               </form>
             </CardContent>

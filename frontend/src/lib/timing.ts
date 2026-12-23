@@ -1,7 +1,7 @@
 import type { ExecutionJobResult } from './tradingApi';
 
 export function percentile(sorted: number[], p: number) {
-  if (!sorted.length || !Number.isInteger(p) || p < 1 || p > 100) return undefined;
+  if (!sorted.length || !Number.isFinite(p) || p < 1 || p > 100) return undefined;
   return sorted[Math.ceil(sorted.length * p / 100) - 1];
 }
 

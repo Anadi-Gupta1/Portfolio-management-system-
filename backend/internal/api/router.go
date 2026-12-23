@@ -197,53 +197,7 @@ func NewRouter(
 				response.Created(c, "Client account created — awaiting API credential validation", acct)
 			})
 
-			connect := func(c *gin.Context) {
-				if !middleware.LocalDemo(cfg) {
-					owned := false
-					if c.GetString(middleware.ContextRoleKey) == "client" {
-						for _, a := range tradingSvc.ListAccounts(c.GetString(middleware.ContextOrgIDKey), "client", c.GetString(middleware.ContextClientIDKey)) {
-							if a.ID == c.Param("id") {
-								owned = true
-							}
-						}
-					}
-					if !owned {
-						response.Error(c, 403, "OWNER_REQUIRED", "Client owner required")
-						return
-					}
-				}
-				req := trading.ConnectAPIRequest{Rotate: c.FullPath() == "/api/v1/accounts/:id/rotate-credentials"}
-				if req.Rotate && middleware.LocalDemo(cfg) {
-					response.Error(c, 400, "DEMO", "Rotation requires a connected account")
-					return
-				}
-				if err := c.ShouldBindJSON(&req); err != nil {
-					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Exchange code, API key, and API secret are required")
-					return
-				}
-				acct, err := tradingSvc.ConnectClientAPI(
-					c.Request.Context(),
-					c.GetString(middleware.ContextOrgIDKey),
-					c.GetString(middleware.ContextUserIDKey),
-					c.GetString(middleware.ContextRoleKey),
-					c.Param("id"),
-					req,
-				)
-				if err != nil {
-					response.Error(c, http.StatusBadRequest, "API_VALIDATION_FAILED", "Request could not be completed. Check account access and connection status.")
-					return
-				}
-				response.OK(c, "Exchange credentials validated, encrypted, and connected", acct)
-			}
-			protected.POST("/accounts/:id/connect", connect)
-			protected.POST("/accounts/:id/rotate-credentials", middleware.RequireRole("client"), connect)
-			protected.POST("/accounts/:id/sync", func(c *gin.Context) {
-				if !tradingSvc.SyncAccountNow(c.Request.Context(), c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey), c.GetString(middleware.ContextClientIDKey), c.Param("id")) {
-					response.Error(c, 409, "SYNC_UNAVAILABLE", "Refresh unavailable. Check account access, connection and sync status.")
-					return
-				}
-				response.OK(c, "Account refreshed", gin.H{"updated": true})
-			})
+			registerAccountConnections(protected, cfg, tradingSvc)
 			protected.POST("/accounts/:id/revoke", func(c *gin.Context) {
 				if err := tradingSvc.RevokeClientAPI(
 					c.Request.Context(),
@@ -500,7 +454,12 @@ func NewRouter(
 					response.Error(c, 400, "INVALID_RANGE", "Choose a positive interval up to 366 days")
 					return
 				}
-				data, err := repository.Report(c.Request.Context(), db, c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey), c.GetString(middleware.ContextClientIDKey), string(cfg.TradingMode), from, to)
+				options := repository.ReportOptions{Group: c.Query("group"), Period: c.Query("period"), Symbol: c.Query("symbol"), Account: c.Query("account"), Master: c.Query("master")}
+				if !options.Valid() {
+					response.Error(c, 400, "INVALID_GROUP", "Unknown grouping or period")
+					return
+				}
+				data, err := repository.GroupedReport(c.Request.Context(), db, c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey), c.GetString(middleware.ContextClientIDKey), string(cfg.TradingMode), from, to, options)
 				if err != nil {
 					response.Error(c, 503, "REPORT_FAILED", "Cannot load confirmation history")
 					return
@@ -525,6 +484,7 @@ func NewRouter(
 				response.OK(c, "Open positions retrieved", pos)
 			})
 
+			protected.GET("/latency/percentiles", latencyHandler(tradingSvc))
 			protected.GET("/analytics/latency", func(c *gin.Context) {
 				if c.GetString(middleware.ContextRoleKey) == "client" {
 					response.OK(c, "Personal timing available on executions", []any{})

@@ -1,4 +1,4 @@
-import { ConfirmationReport } from './RiskLatencyPnlPage';
+import { ConfirmationReport } from '@/components/reports/ConfirmationReport';
 import {apiRequest} from '@/lib/api';
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';

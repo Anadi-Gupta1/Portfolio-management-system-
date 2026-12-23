@@ -57,6 +57,8 @@ type AttemptRecord struct {
 }
 
 type JobResult struct {
+	OrderType                             string          `json:"order_type"`
+	ReduceOnly                            bool            `json:"reduce_only"`
 	PreviousQty, PreviousAvg, PreviousFee decimal.Decimal `json:"-"`
 	MarketType                            string          `json:"market_type"`
 	FeeAsset                              string          `json:"fee_asset,omitempty"`
@@ -201,7 +203,7 @@ func (p *WorkerPool) workerLoop(ctx context.Context, workerID int) {
 
 func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobResult {
 	workerStart := time.Now()
-	res := JobResult{PreviousQty: job.PreviousQty, PreviousAvg: job.PreviousAvg, PreviousFee: job.PreviousFee, MarketType: job.MarketType, Lease: job.LeaseExpiresAt,
+	res := JobResult{OrderType: job.OrderType, ReduceOnly: job.ReduceOnly, PreviousQty: job.PreviousQty, PreviousAvg: job.PreviousAvg, PreviousFee: job.PreviousFee, MarketType: job.MarketType, Lease: job.LeaseExpiresAt,
 		JobID:             job.ID,
 		MasterTradeID:     job.MasterTradeID,
 		AccountID:         job.AccountID,

@@ -177,6 +177,26 @@ func TestDurableRecovery(t *testing.T) {
 			t.Fatal("report scope", len(rows))
 		}
 	}
+	for _, group := range []string{"client", "coin", "master"} {
+		for _, period := range []string{"hour", "day", "week", "month"} {
+			rows, err := GroupedReport(ctx, db, org, client, "client", account.ClientID, "PAPER", time.Now().Add(-time.Hour), time.Now().Add(time.Hour), ReportOptions{Group: group, Period: period})
+			check(err)
+			if len(rows) != 1 || rows[0].Period == "" || (group == "master" && rows[0].Master == "") {
+				t.Fatal("missing period", group, period)
+			}
+		}
+	}
+	for _, tc := range []struct {
+		owner  string
+		until  time.Time
+		symbol string
+	}{{uuid.NewString(), time.Now(), ""}, {account.ClientID, time.Now().Add(-time.Minute), ""}, {account.ClientID, time.Now(), "FAKE"}} {
+		rows, err := GroupedReport(ctx, db, org, client, "client", tc.owner, "PAPER", time.Now().Add(-time.Hour), tc.until, ReportOptions{Group: "coin", Symbol: tc.symbol})
+		check(err)
+		if len(rows) != 0 {
+			t.Fatal("unexpected report rows")
+		}
+	}
 	_, err = notifications.DailyPreferences(ctx, db, org, client, "client", &notifications.Preferences{InApp: true, Email: true})
 	check(err)
 	for i := 0; i < 2; i++ {

@@ -5,6 +5,7 @@ import type { ExecutionJobResult } from './tradingApi';
 test('nearest rank handles boundaries and missing measurements', () => {
   const data = Array.from({length: 100}, (_, i) => i+1);
   for (const p of data) expect(percentile(data,p)).toBe(p);
+  expect(percentile(data,99.9)).toBe(100);
   expect(percentile([],99)).toBeUndefined();
   expect(percentile([1,3],50)).toBe(1);
 });

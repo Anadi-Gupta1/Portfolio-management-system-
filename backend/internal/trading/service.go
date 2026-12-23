@@ -945,6 +945,9 @@ type ConnectAPIRequest struct {
 // exchange adapter, rejects keys with withdrawal permissions enabled, encrypts via AES-256-GCM,
 // and only then marks the account CONNECTED.
 func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, actorRole, accountID string, req ConnectAPIRequest) (*ClientAccount, error) {
+	if req.Rotate && (actorRole != "client" || s.repo == nil || !s.repo.IsAvailable()) {
+		return nil, fmt.Errorf("rotation requires a client owner and persistent storage")
+	}
 	s.mu.RLock()
 	acct, ok := s.accounts[accountID]
 	s.mu.RUnlock()
@@ -981,9 +984,11 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 		return nil, fmt.Errorf("credential authenticated but balance retrieval failed: %w", err)
 	}
 	usdtAvail := decimal.Zero
+	foundBalance := false
 	for _, b := range balances {
 		if b.Asset == "USDT" {
-			if b.Unavailable {
+			foundBalance = true
+			if b.Unavailable || b.Available.IsNegative() {
 				permStatus = "UNVERIFIED"
 				withdrawalDisabled = false
 			}
@@ -992,7 +997,7 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 		}
 	}
 
-	if permStatus == "UNKNOWN" {
+	if !foundBalance || permStatus == "UNKNOWN" {
 		permStatus = "UNVERIFIED"
 	}
 	masked := security.MaskAPIKey(req.APIKey)
