@@ -13,6 +13,7 @@ export default defineConfig({
     port: 5173,
   },
   test: {
+    include: ['src/**/*.{spec,test}.{ts,tsx}'],
     globals: true,
     environment: 'jsdom',
     setupFiles: ['./src/test/setup.ts'],
