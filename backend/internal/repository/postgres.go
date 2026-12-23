@@ -306,10 +306,6 @@ func (r *PostgresRepository) SaveEncryptedCredentials(
 		return "", fmt.Errorf("repository or encryptor unavailable")
 	}
 
-	env, err := r.encryptor.Encrypt(payload)
-	if err != nil {
-		return "", fmt.Errorf("encrypt credentials: %w", err)
-	}
 	maskedKey = security.MaskAPIKey(payload.APIKey)
 
 	err = r.db.WithTenantTx(ctx, actorUserID, orgID, actorRole, func(tx pgx.Tx) error {
@@ -318,6 +314,11 @@ func (r *PostgresRepository) SaveEncryptedCredentials(
 			return err
 		}
 
+		var locked string
+		if err := tx.QueryRow(ctx, `SELECT a.id FROM client_accounts a JOIN clients c ON c.id=a.client_id AND c.organization_id=a.organization_id
+ WHERE a.id=$1 AND a.organization_id=$2 AND a.exchange_id=$3 AND c.user_id=$4 AND c.status='ACTIVE' FOR UPDATE OF a`, accountID, orgID, exchangeID, actorUserID).Scan(&locked); err != nil {
+			return err
+		}
 		var nextVer int
 		if err := tx.QueryRow(ctx,
 			`SELECT COALESCE(MAX(key_version), 0) + 1 FROM encrypted_exchange_credentials WHERE client_account_id = $1`,
@@ -326,15 +327,20 @@ func (r *PostgresRepository) SaveEncryptedCredentials(
 			return err
 		}
 
-		_, _ = tx.Exec(ctx,
+		env, err := r.encryptor.EncryptBound(payload, binding(2, "client", orgID, accountID, actorUserID, exchangeID, nextVer))
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx,
 			`UPDATE encrypted_exchange_credentials SET is_active = FALSE, revoked_at = NOW() WHERE client_account_id = $1 AND is_active = TRUE`,
 			accountID,
-		)
-
-		_, err := tx.Exec(ctx,
+		); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx,
 			`INSERT INTO encrypted_exchange_credentials
-			 (organization_id, client_account_id, exchange_id, api_key_masked, ciphertext_blob, encrypted_dek, nonce, key_version, is_active, created_by)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9)`,
+			 (organization_id, client_account_id, exchange_id, api_key_masked, ciphertext_blob, encrypted_dek, nonce, key_version, is_active, created_by,envelope_format)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9,2)`,
 			orgID, accountID, exchangeID, maskedKey, env.Ciphertext, env.EncryptedDEK, env.Nonce, nextVer, actorUserID,
 		)
 		if err != nil {
@@ -353,13 +359,13 @@ func (r *PostgresRepository) SaveEncryptedCredentials(
 		_, err = tx.Exec(ctx,
 			`UPDATE account_exchange_connections
 			 SET connection_status = 'CONNECTED',
-			     api_permission_status = $2,
+			     verified_revision=CASE WHEN $2='READ_TRADE' AND $3 THEN $4::int END, api_permission_status = $2,
 			     withdrawal_disabled_verified = $3,
 			     last_successful_sync_at = NOW(),
 			     last_error_code = NULL,
 			     last_error_message = NULL
 			 WHERE client_account_id = $1`,
-			accountID, permissionStatus, withdrawalDisabled,
+			accountID, permissionStatus, withdrawalDisabled, nextVer,
 		)
 		if err != nil {
 			return fmt.Errorf("update connection status: %w", err)
@@ -381,22 +387,24 @@ func (r *PostgresRepository) LoadDecryptedCredentials(ctx context.Context, orgID
 		return nil, "", fmt.Errorf("repository or encryptor unavailable")
 	}
 
+	var format int
+	var owner, exchange string
 	var env security.EncryptedEnvelope
 	var exchangeCode string
 	err := r.db.WithTenantTx(ctx, actorUserID, orgID, actorRole, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx,
-			`SELECT c.ciphertext_blob, c.encrypted_dek, c.nonce, c.key_version, e.code
+			`SELECT c.ciphertext_blob, c.encrypted_dek, c.nonce, c.key_version, e.code,c.envelope_format,coalesce(c.created_by::text,''),c.exchange_id
 			 FROM encrypted_exchange_credentials c
 			 JOIN exchanges e ON e.id = c.exchange_id
 			 WHERE c.organization_id = $1 AND c.client_account_id = $2 AND c.is_active = TRUE
 			 ORDER BY c.key_version DESC LIMIT 1`,
 			orgID, accountID,
-		).Scan(&env.Ciphertext, &env.EncryptedDEK, &env.Nonce, &env.KeyVersion, &exchangeCode)
+		).Scan(&env.Ciphertext, &env.EncryptedDEK, &env.Nonce, &env.KeyVersion, &exchangeCode, &format, &owner, &exchange)
 	})
 	if err != nil {
 		return nil, "", err
 	}
-	payload, err := r.encryptor.Decrypt(&env)
+	payload, err := r.encryptor.DecryptBound(&env, binding(format, "client", orgID, accountID, owner, exchange, env.KeyVersion))
 	if err != nil {
 		return nil, "", err
 	}
@@ -474,10 +482,6 @@ func (r *PostgresRepository) SaveMasterConnection(
 	if !r.IsAvailable() || r.encryptor == nil {
 		return "", "", fmt.Errorf("repository or encryptor unavailable")
 	}
-	env, err := r.encryptor.Encrypt(payload)
-	if err != nil {
-		return "", "", fmt.Errorf("encrypt master credentials: %w", err)
-	}
 	maskedKey = security.MaskAPIKey(payload.APIKey)
 	connID = uuid.NewString()
 
@@ -486,16 +490,22 @@ func (r *PostgresRepository) SaveMasterConnection(
 		if err := tx.QueryRow(ctx, `SELECT id FROM exchanges WHERE code = $1`, exchangeCode).Scan(&exchangeID); err != nil {
 			return err
 		}
-		_, _ = tx.Exec(ctx,
+		env, err := r.encryptor.EncryptBound(payload, binding(2, "master", orgID, connID, masterUserID, exchangeID, 1))
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec(ctx,
 			`UPDATE master_exchange_connections SET is_active = FALSE, connection_status = 'REVOKED', revoked_at = NOW()
 			 WHERE organization_id = $1 AND exchange_id = $2 AND is_active = TRUE`,
 			orgID, exchangeID,
-		)
-		_, err := tx.Exec(ctx,
+		); err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx,
 			`INSERT INTO master_exchange_connections
 			 (id, organization_id, master_user_id, exchange_id, api_key_masked, ciphertext_blob, encrypted_dek, nonce,
-			  connection_status, api_permission_status, withdrawal_disabled_verified, replication_policy, auto_copy_enabled, is_active, last_sync_at)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'CONNECTED', $9, $10, $11, TRUE, TRUE, NOW())`,
+			  connection_status, api_permission_status, withdrawal_disabled_verified, replication_policy, auto_copy_enabled, is_active, last_sync_at,envelope_format)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, 'CONNECTED', $9, $10, $11, TRUE, TRUE, NOW(),2)`,
 			connID, orgID, masterUserID, exchangeID, maskedKey, env.Ciphertext, env.EncryptedDEK, env.Nonce,
 			permStatus, withdrawalDisabled, replicationPolicy,
 		)
@@ -517,21 +527,23 @@ func (r *PostgresRepository) LoadMasterCredentials(ctx context.Context, orgID, a
 	if !r.IsAvailable() || r.encryptor == nil {
 		return nil, "", fmt.Errorf("repository or encryptor unavailable")
 	}
+	var format int
+	var owner, exchange string
 	var env security.EncryptedEnvelope
 	var connID string
 	err := r.db.WithTenantTx(ctx, actorUserID, orgID, actorRole, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx,
-			`SELECT id, ciphertext_blob, encrypted_dek, nonce, key_version
+			`SELECT id, ciphertext_blob, encrypted_dek, nonce, key_version,envelope_format,master_user_id,exchange_id
 			 FROM master_exchange_connections
 			 WHERE organization_id = $1 AND is_active = TRUE AND connection_status = 'CONNECTED'
 			 ORDER BY created_at DESC LIMIT 1`,
 			orgID,
-		).Scan(&connID, &env.Ciphertext, &env.EncryptedDEK, &env.Nonce, &env.KeyVersion)
+		).Scan(&connID, &env.Ciphertext, &env.EncryptedDEK, &env.Nonce, &env.KeyVersion, &format, &owner, &exchange)
 	})
 	if err != nil {
 		return nil, "", err
 	}
-	dec, err := r.encryptor.Decrypt(&env)
+	dec, err := r.encryptor.DecryptBound(&env, binding(format, "master", orgID, connID, owner, exchange, env.KeyVersion))
 	return dec, connID, err
 }
 
@@ -1310,4 +1322,12 @@ func (r *PostgresRepository) Participation(ctx context.Context, org, user, role,
  RETURNING automated_trading_enabled AND NOT operator_paused AND client_consent_granted_at IS NOT NULL AND client_consent_revoked_at IS NULL`, id, org, role, enabled, user).Scan(&active)
 	})
 	return active, err
+}
+
+func binding(format int, purpose, org, account, owner, exchange string, revision int) []byte {
+	if format == 1 {
+		return nil
+	}
+	b, _ := json.Marshal([]any{format, purpose, org, account, owner, exchange, revision})
+	return b
 }

@@ -36,3 +36,24 @@ func TestEnvelopeEncryptionRoundTrip(t *testing.T) {
 		t.Fatalf("unexpected mask: %s", masked)
 	}
 }
+
+func TestBoundEnvelope(t *testing.T) {
+	e, _ := security.NewEnvelopeEncryptor(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	env, err := e.EncryptBound(security.CredentialPayload{APIKey: "fixture"}, []byte("owner-a"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = e.DecryptBound(env, []byte("owner-b")); err == nil {
+		t.Fatal("wrong owner")
+	}
+	if _, err = e.Decrypt(env); err == nil {
+		t.Fatal("downgrade")
+	}
+	if _, err = e.DecryptBound(env, []byte("owner-a")); err != nil {
+		t.Fatal(err)
+	}
+	env.Nonce = nil
+	if _, err = e.DecryptBound(env, []byte("owner-a")); err == nil {
+		t.Fatal("missing nonce")
+	}
+}

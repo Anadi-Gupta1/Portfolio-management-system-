@@ -46,6 +46,10 @@ func NewEnvelopeEncryptor(masterKeyB64 string) (*EnvelopeEncryptor, error) {
 }
 
 func (e *EnvelopeEncryptor) Encrypt(payload CredentialPayload) (*EncryptedEnvelope, error) {
+	return e.EncryptBound(payload, nil)
+}
+
+func (e *EnvelopeEncryptor) EncryptBound(payload CredentialPayload, binding []byte) (*EncryptedEnvelope, error) {
 	plaintext, err := json.Marshal(payload)
 	if err != nil {
 		return nil, err
@@ -59,12 +63,12 @@ func (e *EnvelopeEncryptor) Encrypt(payload CredentialPayload) (*EncryptedEnvelo
 	}
 	defer zeroBytes(dek)
 
-	ciphertext, dataNonce, err := sealGCM(dek, plaintext)
+	ciphertext, dataNonce, err := sealGCM(dek, plaintext, binding)
 	if err != nil {
 		return nil, err
 	}
 
-	wrappedDEK, dekNonce, err := sealGCM(e.masterKEK, dek)
+	wrappedDEK, dekNonce, err := sealGCM(e.masterKEK, dek, binding)
 	if err != nil {
 		return nil, err
 	}
@@ -80,19 +84,23 @@ func (e *EnvelopeEncryptor) Encrypt(payload CredentialPayload) (*EncryptedEnvelo
 }
 
 func (e *EnvelopeEncryptor) Decrypt(env *EncryptedEnvelope) (*CredentialPayload, error) {
+	return e.DecryptBound(env, nil)
+}
+
+func (e *EnvelopeEncryptor) DecryptBound(env *EncryptedEnvelope, binding []byte) (*CredentialPayload, error) {
 	if env == nil || len(env.EncryptedDEK) < 13 {
 		return nil, errors.New("invalid encrypted envelope")
 	}
 	dekNonce := env.EncryptedDEK[:12]
 	wrappedDEK := env.EncryptedDEK[12:]
 
-	dek, err := openGCM(e.masterKEK, dekNonce, wrappedDEK)
+	dek, err := openGCM(e.masterKEK, dekNonce, wrappedDEK, binding)
 	if err != nil {
 		return nil, fmt.Errorf("unwrap DEK: %w", err)
 	}
 	defer zeroBytes(dek)
 
-	plaintext, err := openGCM(dek, env.Nonce, env.Ciphertext)
+	plaintext, err := openGCM(dek, env.Nonce, env.Ciphertext, binding)
 	if err != nil {
 		return nil, fmt.Errorf("decrypt credential: %w", err)
 	}
@@ -114,7 +122,7 @@ func MaskAPIKey(apiKey string) string {
 	return apiKey[:4] + "_****_" + apiKey[n-4:]
 }
 
-func sealGCM(key, plaintext []byte) (ciphertext, nonce []byte, err error) {
+func sealGCM(key, plaintext, binding []byte) (ciphertext, nonce []byte, err error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, nil, err
@@ -127,10 +135,10 @@ func sealGCM(key, plaintext []byte) (ciphertext, nonce []byte, err error) {
 	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
 		return nil, nil, err
 	}
-	return gcm.Seal(nil, nonce, plaintext, nil), nonce, nil
+	return gcm.Seal(nil, nonce, plaintext, binding), nonce, nil
 }
 
-func openGCM(key, nonce, ciphertext []byte) ([]byte, error) {
+func openGCM(key, nonce, ciphertext, binding []byte) ([]byte, error) {
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, err
@@ -139,7 +147,10 @@ func openGCM(key, nonce, ciphertext []byte) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	return gcm.Open(nil, nonce, ciphertext, nil)
+	if len(nonce) != gcm.NonceSize() {
+		return nil, errors.New("invalid nonce")
+	}
+	return gcm.Open(nil, nonce, ciphertext, binding)
 }
 
 func zeroBytes(b []byte) {
