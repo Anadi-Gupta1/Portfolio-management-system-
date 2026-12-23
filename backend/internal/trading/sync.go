@@ -50,8 +50,15 @@ func (s *Service) GrantClientAuthorization(ctx context.Context, orgID, actorUser
 	}
 	acct.CopyAuthorized = true
 	acct.AuthorizationRevokedAt = nil
-	acct.SyncStatus = s.deriveSyncStatusLocked(acct)
+	nextSync := s.deriveSyncStatusLocked(acct)
+	acct.SyncStatus = nextSync
 	s.mu.Unlock()
+
+	if s.repo != nil && s.repo.IsAvailable() {
+		if err := s.repo.PersistClientAuthorization(ctx, orgID, actorUserID, actorRole, accountID, true, nextSync); err != nil {
+			return nil, fmt.Errorf("persist client authorization: %w", err)
+		}
+	}
 
 	s.recordAudit(orgID, actorUserID, actorRole, "CLIENT_AUTHORIZATION_GRANTED", "client_account", accountID,
 		"Client granted copy-trading authorization")
@@ -77,6 +84,12 @@ func (s *Service) RevokeClientAuthorization(ctx context.Context, orgID, actorUse
 	acct.AuthorizationRevokedAt = &now
 	acct.SyncStatus = SyncStateAuthorizationRevoked
 	s.mu.Unlock()
+
+	if s.repo != nil && s.repo.IsAvailable() {
+		if err := s.repo.PersistClientAuthorization(ctx, orgID, actorUserID, actorRole, accountID, false, SyncStateAuthorizationRevoked); err != nil {
+			return nil, fmt.Errorf("persist client authorization revocation: %w", err)
+		}
+	}
 
 	s.recordAudit(orgID, actorUserID, actorRole, "CLIENT_AUTHORIZATION_REVOKED", "client_account", accountID,
 		"Client revoked copy-trading authorization; queued and new submissions blocked")

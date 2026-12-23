@@ -193,3 +193,31 @@ func TestSharkAdapter_UnknownPermissionsAndMarketType(t *testing.T) {
 		t.Fatalf("expected FUTURES, got %s", got)
 	}
 }
+
+func TestSharkAdapter_GetOrderStatusHandlesArrayAndWrapped(t *testing.T) {
+	mode := "array"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch mode {
+		case "array":
+			_, _ = w.Write([]byte(`[{"orderId":"ord-arr-1","clientOrderId":"cli-1","symbol":"BTCUSDT","marketType":"FUTURES","side":"BUY","type":"MARKET","quantity":"0.1","executedQty":"0.1","avgPrice":"94000","status":"FILLED"}]`))
+		case "wrapped":
+			_, _ = w.Write([]byte(`{"data":[{"orderId":"ord-wrap-2","clientOrderId":"cli-2","symbol":"ETHUSDT","marketType":"SPOT","side":"SELL","type":"LIMIT","price":"3300","quantity":"1","executedQty":"0.5","avgPrice":"3300","status":"PARTIALLY_FILLED"}]}`))
+		}
+	}))
+	defer srv.Close()
+
+	adapter := exchanges.NewSharkAdapter(srv.URL, 2*time.Second)
+	creds := exchanges.Credentials{APIKey: "k", APISecret: "s"}
+
+	res1, err := adapter.GetOrderStatus(context.Background(), creds, "BTC/USDT", "", "cli-1")
+	if err != nil || res1.ExchangeOrderID != "ord-arr-1" || res1.Status != "FILLED" {
+		t.Fatalf("array GetOrderStatus failed: %+v err=%v", res1, err)
+	}
+
+	mode = "wrapped"
+	res2, err := adapter.GetOrderStatus(context.Background(), creds, "ETH/USDT", "", "cli-2")
+	if err != nil || res2.ExchangeOrderID != "ord-wrap-2" || res2.Status != "PARTIALLY_FILLED" {
+		t.Fatalf("wrapped GetOrderStatus failed: %+v err=%v", res2, err)
+	}
+}

@@ -104,15 +104,36 @@ export const NotificationsPage: React.FC = () => {
         <CardContent className="flex flex-wrap gap-6 text-xs">
           <div className="flex items-center gap-2">
             <span>In-App</span>
-            <Switch checked={prefs.inApp} onCheckedChange={(v) => { setPrefs((p) => ({ ...p, inApp: v })); addToast({ title: 'Notification preference updated', variant: 'success' }); }} />
+            <Switch
+              checked={prefs.inApp}
+              onCheckedChange={(v) => {
+                setPrefs((p) => ({ ...p, inApp: v }));
+                if (!isDemoToken) void tradingApi.setNotificationPreference('IN_APP', v ? 'enabled' : '');
+                addToast({ title: 'Notification preference updated', variant: 'success' });
+              }}
+            />
           </div>
           <div className="flex items-center gap-2">
             <span>Email</span>
-            <Switch checked={prefs.email} onCheckedChange={(v) => { setPrefs((p) => ({ ...p, email: v })); addToast({ title: 'Notification preference updated', variant: 'success' }); }} />
+            <Switch
+              checked={prefs.email}
+              onCheckedChange={(v) => {
+                setPrefs((p) => ({ ...p, email: v }));
+                if (!isDemoToken) void tradingApi.setNotificationPreference('EMAIL', v ? 'enabled' : '');
+                addToast({ title: 'Notification preference updated', variant: 'success' });
+              }}
+            />
           </div>
           <div className="flex items-center gap-2">
             <span>WhatsApp Business</span>
-            <Switch checked={prefs.whatsapp} onCheckedChange={(v) => { setPrefs((p) => ({ ...p, whatsapp: v })); addToast({ title: 'Notification preference updated', variant: 'success' }); }} />
+            <Switch
+              checked={prefs.whatsapp}
+              onCheckedChange={(v) => {
+                setPrefs((p) => ({ ...p, whatsapp: v }));
+                if (!isDemoToken) void tradingApi.setNotificationPreference('WHATSAPP', v ? 'enabled' : '');
+                addToast({ title: 'Notification preference updated', variant: 'success' });
+              }}
+            />
           </div>
         </CardContent>
       </Card>

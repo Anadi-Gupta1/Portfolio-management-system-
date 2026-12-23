@@ -61,41 +61,50 @@ type CreatedAccountRecord struct {
 }
 
 type HydratedClientAccount struct {
-	ID                    string
-	OrganizationID        string
-	ClientID              string
-	ClientName            string
-	ExchangeCode          string
-	AccountLabel          string
-	AccountStatus         string
-	ConnectionStatus      string
-	APIKeyMasked          string
-	PermissionStatus      string
-	WithdrawalDisabled    bool
-	AutomatedTrading      bool
-	CopyBuy               bool
-	CopySell              bool
-	CopyExit              bool
-	AllowSpot             bool
-	AllowDerivatives      bool
-	SizingMode            string
-	FixedQuantity         decimal.Decimal
-	MasterMultiplier      decimal.Decimal
-	AllocationPct         decimal.Decimal
-	AvailableBalance      decimal.Decimal
-	MaxQtyPerTrade        decimal.Decimal
-	MaxOrderValueUSDT     decimal.Decimal
-	MaxOpenExposureUSDT   decimal.Decimal
-	MaxDailyLossUSDT      decimal.Decimal
-	MaxOpenPositions      int
-	MaxTradesPerDay       int
-	MaxPriceDeviationPct  decimal.Decimal
-	MaxLeverage           int
-	AllowedSymbols        []string
-	AllowedExchanges      []string
-	AllowedMarketTypes    []string
-	RiskProtectionEnabled bool
-	LastSyncAt            time.Time
+	ID                       string
+	OrganizationID           string
+	ClientID                 string
+	ClientName               string
+	ExchangeCode             string
+	AccountLabel             string
+	AccountStatus            string
+	ConnectionStatus         string
+	SyncStatus               string
+	APIKeyMasked             string
+	CredentialRevision       int
+	PermissionStatus         string
+	PermissionEvidenceStatus string
+	VerificationSource       string
+	WithdrawalDisabled       bool
+	CopyAuthorized           bool
+	AutomatedTrading         bool
+	CopyBuy                  bool
+	CopySell                 bool
+	CopyExit                 bool
+	AllowSpot                bool
+	AllowDerivatives         bool
+	SizingMode               string
+	FixedQuantity            decimal.Decimal
+	MasterMultiplier         decimal.Decimal
+	AllocationPct            decimal.Decimal
+	AvailableBalance         decimal.Decimal
+	LockedBalance            decimal.Decimal
+	MaxQtyPerTrade           decimal.Decimal
+	MaxOrderValueUSDT        decimal.Decimal
+	MaxOpenExposureUSDT      decimal.Decimal
+	MaxDailyLossUSDT         decimal.Decimal
+	MinAvailableBalanceUSDT  decimal.Decimal
+	MaxSyncAgeSeconds        int
+	MaxSlippagePct           decimal.Decimal
+	MaxOpenPositions         int
+	MaxTradesPerDay          int
+	MaxPriceDeviationPct     decimal.Decimal
+	MaxLeverage              int
+	AllowedSymbols           []string
+	AllowedExchanges         []string
+	AllowedMarketTypes       []string
+	RiskProtectionEnabled    bool
+	LastSyncAt               time.Time
 }
 
 type ActiveMasterBootstrap struct {
@@ -227,15 +236,18 @@ func (r *PostgresRepository) LoadOrgClientAccounts(ctx context.Context, orgID, a
 		rows, err := tx.Query(ctx, `
 			SELECT
 				ca.id, ca.organization_id, ca.client_id, c.display_name, e.code,
-				ca.account_label, ca.account_status, aec.connection_status,
-				COALESCE(eec.api_key_masked, ''), aec.api_permission_status, aec.withdrawal_disabled_verified,
+				ca.account_label, ca.account_status, aec.connection_status, ca.sync_status,
+				COALESCE(eec.api_key_masked, ''), COALESCE(eec.credential_revision, 1),
+				aec.api_permission_status, aec.permission_evidence_status, aec.verification_source,
+				aec.withdrawal_disabled_verified, ca.copy_authorized,
 				ap.automated_trading_enabled, ap.copy_master_buy, ap.copy_master_sell, ap.copy_master_exit,
 				ap.allow_spot_trading, ap.allow_derivatives_trading,
 				ats.sizing_mode, ats.fixed_quantity::text, ats.master_multiplier::text, ats.allocation_percentage::text,
-				ca.available_balance::text,
+				ca.available_balance::text, ca.locked_balance::text,
 				ars.risk_protection_enabled, ars.max_qty_per_trade::text, ars.max_order_value_usdt::text,
-				ars.max_open_exposure_usdt::text, ars.max_daily_loss_usdt::text, ars.max_open_positions,
-				ars.max_trades_per_day, ars.max_price_deviation_pct::text, ars.max_leverage,
+				ars.max_open_exposure_usdt::text, ars.max_daily_loss_usdt::text,
+				ars.min_available_balance_usdt::text, ars.max_sync_age_seconds, ars.max_slippage_pct::text,
+				ars.max_open_positions, ars.max_trades_per_day, ars.max_price_deviation_pct::text, ars.max_leverage,
 				ars.allowed_symbols, ars.allowed_exchanges, ars.allowed_market_types,
 				COALESCE(ca.last_sync_at, ca.updated_at)
 			FROM client_accounts ca
@@ -255,20 +267,23 @@ func (r *PostgresRepository) LoadOrgClientAccounts(ctx context.Context, orgID, a
 
 		for rows.Next() {
 			var h HydratedClientAccount
-			var fixedStr, multStr, allocStr, availStr string
-			var maxQtyStr, maxValStr, maxExpStr, maxLossStr, maxDevStr string
+			var fixedStr, multStr, allocStr, availStr, lockedStr string
+			var maxQtyStr, maxValStr, maxExpStr, maxLossStr, minBalStr, maxSlipStr, maxDevStr string
 			var symsRaw, exchsRaw, mktsRaw []byte
 			if err := rows.Scan(
 				&h.ID, &h.OrganizationID, &h.ClientID, &h.ClientName, &h.ExchangeCode,
-				&h.AccountLabel, &h.AccountStatus, &h.ConnectionStatus,
-				&h.APIKeyMasked, &h.PermissionStatus, &h.WithdrawalDisabled,
+				&h.AccountLabel, &h.AccountStatus, &h.ConnectionStatus, &h.SyncStatus,
+				&h.APIKeyMasked, &h.CredentialRevision,
+				&h.PermissionStatus, &h.PermissionEvidenceStatus, &h.VerificationSource,
+				&h.WithdrawalDisabled, &h.CopyAuthorized,
 				&h.AutomatedTrading, &h.CopyBuy, &h.CopySell, &h.CopyExit,
 				&h.AllowSpot, &h.AllowDerivatives,
 				&h.SizingMode, &fixedStr, &multStr, &allocStr,
-				&availStr,
+				&availStr, &lockedStr,
 				&h.RiskProtectionEnabled, &maxQtyStr, &maxValStr,
-				&maxExpStr, &maxLossStr, &h.MaxOpenPositions,
-				&h.MaxTradesPerDay, &maxDevStr, &h.MaxLeverage,
+				&maxExpStr, &maxLossStr,
+				&minBalStr, &h.MaxSyncAgeSeconds, &maxSlipStr,
+				&h.MaxOpenPositions, &h.MaxTradesPerDay, &maxDevStr, &h.MaxLeverage,
 				&symsRaw, &exchsRaw, &mktsRaw,
 				&h.LastSyncAt,
 			); err != nil {
@@ -278,10 +293,13 @@ func (r *PostgresRepository) LoadOrgClientAccounts(ctx context.Context, orgID, a
 			h.MasterMultiplier, _ = decimal.NewFromString(multStr)
 			h.AllocationPct, _ = decimal.NewFromString(allocStr)
 			h.AvailableBalance, _ = decimal.NewFromString(availStr)
+			h.LockedBalance, _ = decimal.NewFromString(lockedStr)
 			h.MaxQtyPerTrade, _ = decimal.NewFromString(maxQtyStr)
 			h.MaxOrderValueUSDT, _ = decimal.NewFromString(maxValStr)
 			h.MaxOpenExposureUSDT, _ = decimal.NewFromString(maxExpStr)
 			h.MaxDailyLossUSDT, _ = decimal.NewFromString(maxLossStr)
+			h.MinAvailableBalanceUSDT, _ = decimal.NewFromString(minBalStr)
+			h.MaxSlippagePct, _ = decimal.NewFromString(maxSlipStr)
 			h.MaxPriceDeviationPct, _ = decimal.NewFromString(maxDevStr)
 			_ = json.Unmarshal(symsRaw, &h.AllowedSymbols)
 			_ = json.Unmarshal(exchsRaw, &h.AllowedExchanges)
@@ -305,10 +323,6 @@ func (r *PostgresRepository) SaveEncryptedCredentials(
 		return "", fmt.Errorf("repository or encryptor unavailable")
 	}
 
-	env, err := r.encryptor.Encrypt(payload)
-	if err != nil {
-		return "", fmt.Errorf("encrypt credentials: %w", err)
-	}
 	maskedKey = security.MaskAPIKey(payload.APIKey)
 
 	err = r.db.WithTenantTx(ctx, actorUserID, orgID, actorRole, func(tx pgx.Tx) error {
@@ -325,6 +339,20 @@ func (r *PostgresRepository) SaveEncryptedCredentials(
 			return err
 		}
 
+		credCtx := security.CredentialContext{
+			OrganizationID: orgID,
+			AccountID:      accountID,
+			OwnerUserID:    actorUserID,
+			ExchangeCode:   exchangeCode,
+			Revision:       nextVer,
+			Purpose:        "CLIENT_TRADING",
+			FormatVersion:  2,
+		}
+		env, encErr := r.encryptor.EncryptWithContext(payload, credCtx)
+		if encErr != nil {
+			return fmt.Errorf("encrypt credentials with AAD context: %w", encErr)
+		}
+
 		_, _ = tx.Exec(ctx,
 			`UPDATE encrypted_exchange_credentials SET is_active = FALSE, revoked_at = NOW() WHERE client_account_id = $1 AND is_active = TRUE`,
 			accountID,
@@ -332,8 +360,8 @@ func (r *PostgresRepository) SaveEncryptedCredentials(
 
 		_, err := tx.Exec(ctx,
 			`INSERT INTO encrypted_exchange_credentials
-			 (organization_id, client_account_id, exchange_id, api_key_masked, ciphertext_blob, encrypted_dek, nonce, key_version, is_active, created_by)
-			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, TRUE, $9)`,
+			 (organization_id, client_account_id, exchange_id, api_key_masked, ciphertext_blob, encrypted_dek, nonce, key_version, credential_revision, credential_purpose, encryption_format_version, owner_user_id, is_active, created_by)
+			 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8, 'CLIENT_TRADING', 2, $9, TRUE, $9)`,
 			orgID, accountID, exchangeID, maskedKey, env.Ciphertext, env.EncryptedDEK, env.Nonce, nextVer, actorUserID,
 		)
 		if err != nil {
@@ -381,21 +409,33 @@ func (r *PostgresRepository) LoadDecryptedCredentials(ctx context.Context, orgID
 	}
 
 	var env security.EncryptedEnvelope
-	var exchangeCode string
+	var exchangeCode, ownerUserID, purpose string
 	err := r.db.WithTenantTx(ctx, actorUserID, orgID, actorRole, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx,
-			`SELECT c.ciphertext_blob, c.encrypted_dek, c.nonce, c.key_version, e.code
+			`SELECT c.ciphertext_blob, c.encrypted_dek, c.nonce, c.key_version,
+			        COALESCE(c.encryption_format_version, 1), COALESCE(c.credential_revision, c.key_version),
+			        COALESCE(c.owner_user_id::text, c.created_by::text, ''), COALESCE(c.credential_purpose, 'CLIENT_TRADING'),
+			        e.code
 			 FROM encrypted_exchange_credentials c
 			 JOIN exchanges e ON e.id = c.exchange_id
 			 WHERE c.organization_id = $1 AND c.client_account_id = $2 AND c.is_active = TRUE
 			 ORDER BY c.key_version DESC LIMIT 1`,
 			orgID, accountID,
-		).Scan(&env.Ciphertext, &env.EncryptedDEK, &env.Nonce, &env.KeyVersion, &exchangeCode)
+		).Scan(&env.Ciphertext, &env.EncryptedDEK, &env.Nonce, &env.KeyVersion,
+			&env.FormatVersion, &env.Revision, &ownerUserID, &purpose, &exchangeCode)
 	})
 	if err != nil {
 		return nil, "", err
 	}
-	payload, err := r.encryptor.Decrypt(&env)
+	payload, err := r.encryptor.DecryptWithContext(&env, security.CredentialContext{
+		OrganizationID: orgID,
+		AccountID:      accountID,
+		OwnerUserID:    ownerUserID,
+		ExchangeCode:   exchangeCode,
+		Revision:       env.Revision,
+		Purpose:        purpose,
+		FormatVersion:  env.FormatVersion,
+	})
 	if err != nil {
 		return nil, "", err
 	}
@@ -914,35 +954,14 @@ func (r *PostgresRepository) ClaimQueuedExecutionJobs(ctx context.Context, worke
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	rows, err := tx.Query(ctx, `
-		WITH next_jobs AS (
-			SELECT ej.id
-			FROM execution_jobs ej
-			WHERE (ej.status = 'QUEUED'
-			       OR (ej.status = 'FAILED'
-			           AND ej.attempt_count < ej.max_attempts
-			           AND (ej.next_retry_at IS NULL OR ej.next_retry_at <= NOW())))
-			  AND (ej.lease_expires_at IS NULL OR ej.lease_expires_at < NOW())
-			ORDER BY ej.queued_at ASC
-			FOR UPDATE SKIP LOCKED
-			LIMIT $1
-		)
-		UPDATE execution_jobs ej
-		SET status = 'CLAIMED',
-		    locked_by = $2,
-		    locked_at = NOW(),
-		    claimed_at = NOW(),
-		    lease_expires_at = NOW() + INTERVAL '30 seconds',
-		    attempt_count = ej.attempt_count + 1,
-		    submitted_at = COALESCE(ej.submitted_at, NOW())
-		FROM next_jobs nj
-		JOIN exchanges e ON TRUE
-		WHERE ej.id = nj.id AND e.id = ej.exchange_id
-		RETURNING ej.id, ej.organization_id, ej.master_trade_id, COALESCE(ej.master_event_id, ''), ej.client_account_id,
-		          e.code, ej.client_order_id, COALESCE(ej.exchange_order_id, ''),
-		          ej.symbol, ej.market_type, ej.side, ej.order_type, ej.reduce_only,
-		          ej.requested_quantity::text, ej.limit_price::text, ej.status, ej.attempt_count, ej.lease_expires_at
-	`, limit, workerID)
+	rows, err := tx.Query(ctx,
+		`SELECT id, organization_id, master_trade_id, master_event_id, client_account_id,
+		        exchange_code, client_order_id, exchange_order_id,
+		        symbol, market_type, side, order_type, reduce_only,
+		        requested_quantity, limit_price, status, attempt_count, lease_expires_at
+		 FROM app_claim_queued_execution_jobs($1, $2)`,
+		workerID, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -993,31 +1012,14 @@ func (r *PostgresRepository) ClaimExpiredOrReconcilableJobs(ctx context.Context,
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 
-	rows, err := tx.Query(ctx, `
-		WITH next_rec AS (
-			SELECT ej.id
-			FROM execution_jobs ej
-			WHERE (ej.status IN ('CLAIMED', 'SUBMITTING') AND ej.lease_expires_at IS NOT NULL AND ej.lease_expires_at < NOW())
-			   OR (ej.status = 'RECONCILIATION_REQUIRED' AND (ej.next_retry_at IS NULL OR ej.next_retry_at <= NOW())
-			       AND (ej.lease_expires_at IS NULL OR ej.lease_expires_at < NOW()))
-			ORDER BY ej.updated_at ASC
-			FOR UPDATE SKIP LOCKED
-			LIMIT $1
-		)
-		UPDATE execution_jobs ej
-		SET status = 'RECONCILIATION_REQUIRED',
-		    locked_by = $2,
-		    locked_at = NOW(),
-		    lease_expires_at = NOW() + INTERVAL '30 seconds',
-		    reconciliation_status = 'IN_PROGRESS'
-		FROM next_rec nr
-		JOIN exchanges e ON TRUE
-		WHERE ej.id = nr.id AND e.id = ej.exchange_id
-		RETURNING ej.id, ej.organization_id, ej.master_trade_id, COALESCE(ej.master_event_id, ''), ej.client_account_id,
-		          e.code, ej.client_order_id, COALESCE(ej.exchange_order_id, ''),
-		          ej.symbol, ej.market_type, ej.side, ej.order_type, ej.reduce_only,
-		          ej.requested_quantity::text, ej.limit_price::text, ej.status, ej.attempt_count, ej.lease_expires_at
-	`, limit, workerID)
+	rows, err := tx.Query(ctx,
+		`SELECT id, organization_id, master_trade_id, master_event_id, client_account_id,
+		        exchange_code, client_order_id, exchange_order_id,
+		        symbol, market_type, side, order_type, reduce_only,
+		        requested_quantity, limit_price, status, attempt_count, lease_expires_at
+		 FROM app_claim_reconcilable_execution_jobs($1, $2)`,
+		workerID, limit,
+	)
 	if err != nil {
 		return nil, err
 	}
@@ -1294,4 +1296,167 @@ func (r *PostgresRepository) GetOrganizationEmergencyStop(ctx context.Context, o
 		return tx.QueryRow(ctx, `SELECT global_emergency_stop FROM organizations WHERE id = $1`, orgID).Scan(&active)
 	})
 	return active, err
+}
+
+// PersistAutomatedTrading persists automated_trading_enabled and sync_status to PostgreSQL.
+func (r *PostgresRepository) PersistAutomatedTrading(ctx context.Context, orgID, actorUserID, actorRole, accountID string, enabled bool, syncStatus string) error {
+	if !r.IsAvailable() {
+		return nil
+	}
+	return r.db.WithTenantTx(ctx, actorUserID, orgID, actorRole, func(tx pgx.Tx) error {
+		if _, err := tx.Exec(ctx,
+			`UPDATE account_permissions SET automated_trading_enabled = $2 WHERE client_account_id = $1`,
+			accountID, enabled,
+		); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx,
+			`UPDATE client_accounts SET sync_status = $3 WHERE id = $1 AND organization_id = $2`,
+			accountID, orgID, syncStatus,
+		)
+		return err
+	})
+}
+
+// PersistClientAuthorization persists client copy_authorized, sync_status, and revocation/grant timestamps.
+func (r *PostgresRepository) PersistClientAuthorization(ctx context.Context, orgID, actorUserID, actorRole, accountID string, authorized bool, syncStatus string) error {
+	if !r.IsAvailable() {
+		return nil
+	}
+	return r.db.WithTenantTx(ctx, actorUserID, orgID, actorRole, func(tx pgx.Tx) error {
+		if !authorized {
+			_, _ = tx.Exec(ctx, `UPDATE account_permissions SET automated_trading_enabled = FALSE WHERE client_account_id = $1`, accountID)
+		}
+		_, err := tx.Exec(ctx,
+			`UPDATE client_accounts
+			 SET copy_authorized = $3,
+			     sync_status = $4,
+			     authorization_granted_at = CASE WHEN $3 THEN NOW() ELSE authorization_granted_at END,
+			     authorization_revoked_at = CASE WHEN NOT $3 THEN NOW() ELSE NULL END
+			 WHERE id = $1 AND organization_id = $2`,
+			accountID, orgID, authorized, syncStatus,
+		)
+		return err
+	})
+}
+
+type RiskLimitsUpdate struct {
+	RiskProtectionEnabled   bool
+	MaxQtyPerTrade          decimal.Decimal
+	MaxOrderValueUSDT       decimal.Decimal
+	MaxDailyLossUSDT        decimal.Decimal
+	MinAvailableBalanceUSDT decimal.Decimal
+	MaxSyncAgeSeconds       int
+	MaxLeverage             int
+	AutomatedTrading        *bool
+	CopyBuy                 *bool
+	CopySell                *bool
+	CopyExit                *bool
+	AllowSpot               *bool
+	AllowDerivatives        *bool
+}
+
+// UpdateAccountRiskLimits persists account risk & permission updates to PostgreSQL.
+func (r *PostgresRepository) UpdateAccountRiskLimits(ctx context.Context, orgID, actorUserID, actorRole, accountID string, in RiskLimitsUpdate) error {
+	if !r.IsAvailable() {
+		return nil
+	}
+	return r.db.WithTenantTx(ctx, actorUserID, orgID, actorRole, func(tx pgx.Tx) error {
+		_, err := tx.Exec(ctx,
+			`UPDATE account_risk_settings
+			 SET risk_protection_enabled = $2,
+			     max_qty_per_trade = $3::numeric,
+			     max_order_value_usdt = $4::numeric,
+			     max_daily_loss_usdt = $5::numeric,
+			     min_available_balance_usdt = $6::numeric,
+			     max_sync_age_seconds = $7,
+			     max_leverage = $8
+			 WHERE client_account_id = $1`,
+			accountID, in.RiskProtectionEnabled,
+			in.MaxQtyPerTrade.String(), in.MaxOrderValueUSDT.String(), in.MaxDailyLossUSDT.String(),
+			in.MinAvailableBalanceUSDT.String(), in.MaxSyncAgeSeconds, in.MaxLeverage,
+		)
+		if err != nil {
+			return err
+		}
+		_, err = tx.Exec(ctx,
+			`UPDATE account_permissions
+			 SET automated_trading_enabled = COALESCE($2, automated_trading_enabled),
+			     copy_master_buy = COALESCE($3, copy_master_buy),
+			     copy_master_sell = COALESCE($4, copy_master_sell),
+			     copy_master_exit = COALESCE($5, copy_master_exit),
+			     allow_spot_trading = COALESCE($6, allow_spot_trading),
+			     allow_derivatives_trading = COALESCE($7, allow_derivatives_trading)
+			 WHERE client_account_id = $1`,
+			accountID, in.AutomatedTrading, in.CopyBuy, in.CopySell, in.CopyExit, in.AllowSpot, in.AllowDerivatives,
+		)
+		return err
+	})
+}
+
+type HydratedManagedPosition struct {
+	ID              string
+	OrganizationID  string
+	AccountID       string
+	ClientName      string
+	ExchangeCode    string
+	StrategyGroupID string
+	Symbol          string
+	MarketType      string
+	Side            string
+	Quantity        decimal.Decimal
+	AvgEntryPrice   decimal.Decimal
+	MarkPrice       decimal.Decimal
+	UnrealizedPnL   decimal.Decimal
+	RealizedPnL     decimal.Decimal
+	TotalFees       decimal.Decimal
+	Status          string
+	OpenedAt        time.Time
+}
+
+// LoadOrgOpenPositions restores open managed_positions from PostgreSQL on startup so EXIT sizing works after restarts.
+func (r *PostgresRepository) LoadOrgOpenPositions(ctx context.Context, orgID, actorUserID, actorRole string) ([]HydratedManagedPosition, error) {
+	if !r.IsAvailable() {
+		return nil, nil
+	}
+	var out []HydratedManagedPosition
+	err := r.db.WithTenantTx(ctx, actorUserID, orgID, actorRole, func(tx pgx.Tx) error {
+		rows, err := tx.Query(ctx, `
+			SELECT mp.id, mp.organization_id, mp.client_account_id, c.display_name, e.code,
+			       COALESCE(mp.strategy_group_id, 'default'), mp.symbol, mp.market_type, mp.side,
+			       mp.quantity::text, mp.avg_entry_price::text, mp.mark_price::text,
+			       mp.unrealized_pnl::text, mp.realized_pnl::text, mp.total_fees::text,
+			       mp.status, mp.opened_at
+			FROM managed_positions mp
+			JOIN client_accounts ca ON ca.id = mp.client_account_id
+			JOIN clients c ON c.id = ca.client_id
+			JOIN exchanges e ON e.id = ca.exchange_id
+			WHERE mp.organization_id = $1 AND mp.status = 'OPEN' AND mp.quantity > 0
+		`, orgID)
+		if err != nil {
+			return err
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var p HydratedManagedPosition
+			var qtyStr, entryStr, markStr, unrlStr, realStr, feeStr string
+			if err := rows.Scan(
+				&p.ID, &p.OrganizationID, &p.AccountID, &p.ClientName, &p.ExchangeCode,
+				&p.StrategyGroupID, &p.Symbol, &p.MarketType, &p.Side,
+				&qtyStr, &entryStr, &markStr, &unrlStr, &realStr, &feeStr,
+				&p.Status, &p.OpenedAt,
+			); err != nil {
+				return err
+			}
+			p.Quantity, _ = decimal.NewFromString(qtyStr)
+			p.AvgEntryPrice, _ = decimal.NewFromString(entryStr)
+			p.MarkPrice, _ = decimal.NewFromString(markStr)
+			p.UnrealizedPnL, _ = decimal.NewFromString(unrlStr)
+			p.RealizedPnL, _ = decimal.NewFromString(realStr)
+			p.TotalFees, _ = decimal.NewFromString(feeStr)
+			out = append(out, p)
+		}
+		return rows.Err()
+	})
+	return out, err
 }

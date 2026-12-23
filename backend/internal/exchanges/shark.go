@@ -439,6 +439,9 @@ func (s *SharkAdapter) PlaceOrder(ctx context.Context, creds Credentials, req Or
 	if req.Price != nil {
 		payload["price"] = req.Price.String()
 	}
+	if req.MarketType == "FUTURES" {
+		payload["marginAsset"] = "USDT"
+	}
 	if req.PositionID != "" {
 		payload["placeType"] = "POSITION"
 		payload["positionId"] = req.PositionID
@@ -499,11 +502,31 @@ func (s *SharkAdapter) GetOrderStatus(ctx context.Context, creds Credentials, sy
 	if status >= 400 {
 		return nil, fmt.Errorf("shark order status failed: HTTP %d", status)
 	}
+	// Handle single object, JSON array, or {"data": [...]} from SharkExchange
+	if snaps, snapErr := parseSharkOrderSnapshots(raw); snapErr == nil && len(snaps) > 0 {
+		match := snaps[0]
+		for _, sn := range snaps {
+			if (exchangeOrderID != "" && sn.OrderID == exchangeOrderID) || (clientOrderID != "" && sn.ClientOrdID == clientOrderID) {
+				match = sn
+				break
+			}
+		}
+		return &OrderResponse{
+			ExchangeOrderID: match.OrderID,
+			ClientOrderID:   firstStr(match.ClientOrdID, clientOrderID),
+			Status:          match.Status,
+			FilledQty:       match.FilledQty,
+			AvgFillPrice:    match.AvgPrice,
+			ExchangeTime:    s.nowFn(),
+		}, nil
+	}
+
 	var parsed struct {
-		OrderID     string `json:"orderId"`
-		Status      string `json:"status"`
-		ExecutedQty string `json:"executedQty"`
-		AvgPrice    string `json:"avgPrice"`
+		OrderID       string `json:"orderId"`
+		ClientOrderID string `json:"clientOrderId"`
+		Status        string `json:"status"`
+		ExecutedQty   string `json:"executedQty"`
+		AvgPrice      string `json:"avgPrice"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, err
@@ -512,12 +535,19 @@ func (s *SharkAdapter) GetOrderStatus(ctx context.Context, creds Credentials, sy
 	avgPx, _ := decimal.NewFromString(parsed.AvgPrice)
 	return &OrderResponse{
 		ExchangeOrderID: parsed.OrderID,
-		ClientOrderID:   clientOrderID,
+		ClientOrderID:   firstStr(parsed.ClientOrderID, clientOrderID),
 		Status:          normalizeSharkStatus(parsed.Status),
 		FilledQty:       filled,
 		AvgFillPrice:    avgPx,
 		ExchangeTime:    s.nowFn(),
 	}, nil
+}
+
+func firstStr(a, b string) string {
+	if a != "" {
+		return a
+	}
+	return b
 }
 
 func (s *SharkAdapter) GetOpenOrders(ctx context.Context, creds Credentials, symbol string) ([]OrderResponse, error) {

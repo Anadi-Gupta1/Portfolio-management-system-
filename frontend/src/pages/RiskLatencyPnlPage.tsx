@@ -35,8 +35,32 @@ export const RiskManagementPage: React.FC = () => {
   const [maxDailyLoss, setMaxDailyLoss] = useState('2500');
   const [maxLeverage, setMaxLeverage] = useState('10');
 
-  const handleSave = (e: React.FormEvent) => {
+  const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (!isDemoToken && selected?.id) {
+      try {
+        await tradingApi.updateRiskLimits(selected.id, {
+          risk_protection_enabled: toggles.riskProtection,
+          max_qty_per_trade: maxQty,
+          max_order_value_usdt: maxOrderVal,
+          max_daily_loss_usdt: maxDailyLoss,
+          max_leverage: Number(maxLeverage) || 5,
+          automated_trading_enabled: toggles.automatedTrading,
+          copy_master_buy: toggles.copyBuy,
+          copy_master_sell: toggles.copySell,
+          copy_master_exit: toggles.copyExit,
+          allow_spot_trading: toggles.allowSpot,
+          allow_derivatives_trading: toggles.allowDerivatives,
+        });
+      } catch (err) {
+        addToast({
+          title: 'Failed to Save Risk Limits',
+          description: err instanceof Error ? err.message : 'Error',
+          variant: 'error',
+        });
+        return;
+      }
+    }
     addToast({
       title: 'Risk Configuration Audited & Saved',
       description: `Updated backend risk limits for ${selected?.client_name || selectedId}.`,

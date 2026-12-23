@@ -225,6 +225,31 @@ export const tradingApi = {
     apiRequest<ClientAccount>(`/accounts/${accountId}/revoke-authorization`, { method: 'POST' }),
   syncAccountNow: (accountId: string) =>
     apiRequest<ClientAccount>(`/accounts/${accountId}/sync`, { method: 'POST' }),
+  updateRiskLimits: (
+    accountId: string,
+    payload: {
+      risk_protection_enabled: boolean;
+      max_qty_per_trade: string;
+      max_order_value_usdt: string;
+      max_daily_loss_usdt: string;
+      max_leverage: number;
+      automated_trading_enabled?: boolean;
+      copy_master_buy?: boolean;
+      copy_master_sell?: boolean;
+      copy_master_exit?: boolean;
+      allow_spot_trading?: boolean;
+      allow_derivatives_trading?: boolean;
+    },
+  ) =>
+    apiRequest<ClientAccount>(`/accounts/${accountId}/risk`, {
+      method: 'PUT',
+      body: JSON.stringify(payload),
+    }),
+  setNotificationPreference: (channel: 'IN_APP' | 'EMAIL' | 'WHATSAPP', recipient: string) =>
+    apiRequest<{ channel: string }>('/notifications/preferences', {
+      method: 'POST',
+      body: JSON.stringify({ channel, recipient }),
+    }),
   getLatencyPercentiles: (params?: { exchange?: string; symbol?: string }) => {
     const q = new URLSearchParams();
     if (params?.exchange) q.set('exchange', params.exchange);

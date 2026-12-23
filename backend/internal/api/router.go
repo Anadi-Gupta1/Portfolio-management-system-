@@ -494,6 +494,27 @@ func NewRouter(
 				response.OK(c, "Account synchronized", acct)
 			})
 
+			protected.PUT("/accounts/:id/risk", middleware.RequireRole("master_trader", "platform_admin"), middleware.RequireAAL2(cfg), func(c *gin.Context) {
+				var req trading.UpdateRiskLimitsRequest
+				if err := c.ShouldBindJSON(&req); err != nil {
+					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Invalid risk limits payload")
+					return
+				}
+				acct, err := tradingSvc.UpdateAccountRiskLimits(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					c.Param("id"),
+					req,
+				)
+				if err != nil {
+					response.Error(c, http.StatusBadRequest, "RISK_UPDATE_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "Account risk limits updated", acct)
+			})
+
 			protected.POST("/trading/emergency-stop", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
 				var req struct {
 					Active bool   `json:"active"`

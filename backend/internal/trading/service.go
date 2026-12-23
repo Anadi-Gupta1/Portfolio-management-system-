@@ -308,43 +308,88 @@ func (s *Service) RestoreFromDatabase(ctx context.Context) error {
 			s.mu.Lock()
 			for _, h := range hydrated {
 				s.accounts[h.ID] = &ClientAccount{
-					ID:                 h.ID,
-					OrganizationID:     h.OrganizationID,
-					ClientID:           h.ClientID,
-					ClientName:         h.ClientName,
-					ExchangeCode:       h.ExchangeCode,
-					AccountLabel:       h.AccountLabel,
-					AccountStatus:      h.AccountStatus,
-					ConnectionStatus:   h.ConnectionStatus,
-					APIKeyMasked:       h.APIKeyMasked,
-					PermissionStatus:   h.PermissionStatus,
-					WithdrawalDisabled: h.WithdrawalDisabled,
-					AutomatedTrading:   h.AutomatedTrading,
-					CopyBuy:            h.CopyBuy,
-					CopySell:           h.CopySell,
-					CopyExit:           h.CopyExit,
-					AllowSpot:          h.AllowSpot,
-					AllowDerivatives:   h.AllowDerivatives,
-					SizingMode:         SizingMode(h.SizingMode),
-					FixedQuantity:      h.FixedQuantity,
-					MasterMultiplier:   h.MasterMultiplier,
-					AllocationPct:      h.AllocationPct,
-					AvailableBalance:   h.AvailableBalance,
+					ID:                       h.ID,
+					OrganizationID:           h.OrganizationID,
+					ClientID:                 h.ClientID,
+					ClientName:               h.ClientName,
+					ExchangeCode:             h.ExchangeCode,
+					AccountLabel:             h.AccountLabel,
+					AccountStatus:            h.AccountStatus,
+					ConnectionStatus:         h.ConnectionStatus,
+					SyncStatus:               h.SyncStatus,
+					APIKeyMasked:             h.APIKeyMasked,
+					CredentialRevision:       h.CredentialRevision,
+					PermissionStatus:         h.PermissionStatus,
+					PermissionEvidenceStatus: h.PermissionEvidenceStatus,
+					VerificationSource:       h.VerificationSource,
+					WithdrawalDisabled:       h.WithdrawalDisabled,
+					CopyAuthorized:           h.CopyAuthorized,
+					AutomatedTrading:         h.AutomatedTrading,
+					CopyBuy:                  h.CopyBuy,
+					CopySell:                 h.CopySell,
+					CopyExit:                 h.CopyExit,
+					AllowSpot:                h.AllowSpot,
+					AllowDerivatives:         h.AllowDerivatives,
+					SizingMode:               SizingMode(h.SizingMode),
+					FixedQuantity:            h.FixedQuantity,
+					MasterMultiplier:         h.MasterMultiplier,
+					AllocationPct:            h.AllocationPct,
+					AvailableBalance:         h.AvailableBalance,
+					LockedBalance:            h.LockedBalance,
 					RiskLimits: risk.RiskLimits{
-						RiskProtectionEnabled: h.RiskProtectionEnabled,
-						MaxQtyPerTrade:        h.MaxQtyPerTrade,
-						MaxOrderValueUSDT:     h.MaxOrderValueUSDT,
-						MaxOpenExposureUSDT:   h.MaxOpenExposureUSDT,
-						MaxDailyLossUSDT:      h.MaxDailyLossUSDT,
-						MaxOpenPositions:      h.MaxOpenPositions,
-						MaxTradesPerDay:       h.MaxTradesPerDay,
-						MaxPriceDeviationPct:  h.MaxPriceDeviationPct,
-						MaxLeverage:           h.MaxLeverage,
-						AllowedSymbols:        h.AllowedSymbols,
-						AllowedExchanges:      h.AllowedExchanges,
-						AllowedMarketTypes:    h.AllowedMarketTypes,
+						RiskProtectionEnabled:   h.RiskProtectionEnabled,
+						MaxQtyPerTrade:          h.MaxQtyPerTrade,
+						MaxOrderValueUSDT:       h.MaxOrderValueUSDT,
+						MaxOpenExposureUSDT:     h.MaxOpenExposureUSDT,
+						MaxDailyLossUSDT:        h.MaxDailyLossUSDT,
+						MinAvailableBalanceUSDT: h.MinAvailableBalanceUSDT,
+						MaxSyncAgeSeconds:       h.MaxSyncAgeSeconds,
+						MaxSlippagePct:          h.MaxSlippagePct,
+						MaxOpenPositions:        h.MaxOpenPositions,
+						MaxTradesPerDay:         h.MaxTradesPerDay,
+						MaxPriceDeviationPct:    h.MaxPriceDeviationPct,
+						MaxLeverage:             h.MaxLeverage,
+						AllowedSymbols:          h.AllowedSymbols,
+						AllowedExchanges:        h.AllowedExchanges,
+						AllowedMarketTypes:      h.AllowedMarketTypes,
 					},
 					LastSyncAt: h.LastSyncAt,
+				}
+			}
+			s.mu.Unlock()
+		}
+
+		// Restore open managed_positions so EXIT quantity calculation works after restarts
+		if openPositions, pErr := s.repo.LoadOrgOpenPositions(ctx, m.OrganizationID, m.MasterUserID, "master_trader"); pErr == nil {
+			s.mu.Lock()
+			for _, op := range openPositions {
+				posKey := op.AccountID + ":" + op.Symbol + ":" + op.StrategyGroupID
+				s.positions[posKey] = &ManagedPosition{
+					ID:              posKey,
+					OrganizationID:  op.OrganizationID,
+					AccountID:       op.AccountID,
+					ClientName:      op.ClientName,
+					ExchangeCode:    op.ExchangeCode,
+					StrategyGroupID: op.StrategyGroupID,
+					Symbol:          op.Symbol,
+					MarketType:      op.MarketType,
+					Side:            op.Side,
+					Quantity:        op.Quantity,
+					AvgEntryPrice:   op.AvgEntryPrice,
+					MarkPrice:       op.MarkPrice,
+					UnrealizedPnL:   op.UnrealizedPnL,
+					RealizedPnL:     op.RealizedPnL,
+					TotalFees:       op.TotalFees,
+					Status:          op.Status,
+					OpenedAt:        op.OpenedAt,
+				}
+				bookKey := op.AccountID + ":" + op.Symbol
+				s.books[bookKey] = &pnl.PositionBook{
+					Quantity:        op.Quantity,
+					AvgEntryPrice:   op.AvgEntryPrice,
+					RealizedPnL:     op.RealizedPnL,
+					TotalFees:       op.TotalFees,
+					CostBasisMethod: pnl.CostBasisWeightedAverage,
 				}
 			}
 			s.mu.Unlock()
@@ -1836,26 +1881,123 @@ func (s *Service) ListAccounts(orgID, role, clientID string) []*ClientAccount {
 
 func (s *Service) ToggleAutomatedTrading(orgID, userID, role, clientID, accountID string, enabled bool) (*ClientAccount, error) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	acct, ok := s.accounts[accountID]
 	if !ok || acct.OrganizationID != orgID {
+		s.mu.Unlock()
 		return nil, fmt.Errorf("account not found")
 	}
 	if role == "client" && acct.ClientID != clientID {
+		s.mu.Unlock()
 		return nil, fmt.Errorf("forbidden")
 	}
+	prevAuto := acct.AutomatedTrading
+	prevSync := acct.SyncStatus
 	acct.AutomatedTrading = enabled
-	s.auditLogs = append([]AuditLogEntry{{
-		ID:           uuid.NewString(),
-		OrgID:        orgID,
-		ActorUserID:  userID,
-		ActorRole:    role,
-		Action:       "TOGGLE_AUTOMATED_TRADING",
-		ResourceType: "client_account",
-		ResourceID:   accountID,
-		Details:      fmt.Sprintf("automated_trading_enabled=%v", enabled),
-		CreatedAt:    time.Now().UTC(),
-	}}, s.auditLogs...)
+	nextSync := s.deriveSyncStatusLocked(acct)
+	acct.SyncStatus = nextSync
+	s.mu.Unlock()
+
+	if s.repo != nil && s.repo.IsAvailable() {
+		if err := s.repo.PersistAutomatedTrading(context.Background(), orgID, userID, role, accountID, enabled, nextSync); err != nil {
+			s.mu.Lock()
+			acct.AutomatedTrading = prevAuto
+			acct.SyncStatus = prevSync
+			s.mu.Unlock()
+			return nil, fmt.Errorf("persist automated trading toggle: %w", err)
+		}
+	}
+
+	s.recordAudit(orgID, userID, role, "TOGGLE_AUTOMATED_TRADING", "client_account", accountID,
+		fmt.Sprintf("automated_trading_enabled=%v", enabled))
+	return acct, nil
+}
+
+type UpdateRiskLimitsRequest struct {
+	RiskProtectionEnabled   bool            `json:"risk_protection_enabled"`
+	MaxQtyPerTrade          decimal.Decimal `json:"max_qty_per_trade"`
+	MaxOrderValueUSDT       decimal.Decimal `json:"max_order_value_usdt"`
+	MaxDailyLossUSDT        decimal.Decimal `json:"max_daily_loss_usdt"`
+	MinAvailableBalanceUSDT decimal.Decimal `json:"min_available_balance_usdt"`
+	MaxSyncAgeSeconds       int             `json:"max_sync_age_seconds"`
+	MaxLeverage             int             `json:"max_leverage"`
+	AutomatedTrading        *bool           `json:"automated_trading_enabled"`
+	CopyBuy                 *bool           `json:"copy_master_buy"`
+	CopySell                *bool           `json:"copy_master_sell"`
+	CopyExit                *bool           `json:"copy_master_exit"`
+	AllowSpot               *bool           `json:"allow_spot_trading"`
+	AllowDerivatives        *bool           `json:"allow_derivatives_trading"`
+}
+
+func (s *Service) UpdateAccountRiskLimits(ctx context.Context, orgID, userID, role, accountID string, req UpdateRiskLimitsRequest) (*ClientAccount, error) {
+	s.mu.RLock()
+	acct, ok := s.accounts[accountID]
+	s.mu.RUnlock()
+	if !ok || acct.OrganizationID != orgID {
+		return nil, fmt.Errorf("account not found")
+	}
+	if s.repo != nil && s.repo.IsAvailable() {
+		if err := s.repo.UpdateAccountRiskLimits(ctx, orgID, userID, role, accountID, repository.RiskLimitsUpdate{
+			RiskProtectionEnabled:   req.RiskProtectionEnabled,
+			MaxQtyPerTrade:          req.MaxQtyPerTrade,
+			MaxOrderValueUSDT:       req.MaxOrderValueUSDT,
+			MaxDailyLossUSDT:        req.MaxDailyLossUSDT,
+			MinAvailableBalanceUSDT: req.MinAvailableBalanceUSDT,
+			MaxSyncAgeSeconds:       req.MaxSyncAgeSeconds,
+			MaxLeverage:             req.MaxLeverage,
+			AutomatedTrading:        req.AutomatedTrading,
+			CopyBuy:                 req.CopyBuy,
+			CopySell:                req.CopySell,
+			CopyExit:                req.CopyExit,
+			AllowSpot:               req.AllowSpot,
+			AllowDerivatives:        req.AllowDerivatives,
+		}); err != nil {
+			return nil, fmt.Errorf("persist risk limits: %w", err)
+		}
+	}
+
+	s.mu.Lock()
+	acct.RiskLimits.RiskProtectionEnabled = req.RiskProtectionEnabled
+	if req.MaxQtyPerTrade.GreaterThan(decimal.Zero) {
+		acct.RiskLimits.MaxQtyPerTrade = req.MaxQtyPerTrade
+	}
+	if req.MaxOrderValueUSDT.GreaterThan(decimal.Zero) {
+		acct.RiskLimits.MaxOrderValueUSDT = req.MaxOrderValueUSDT
+	}
+	if req.MaxDailyLossUSDT.GreaterThan(decimal.Zero) {
+		acct.RiskLimits.MaxDailyLossUSDT = req.MaxDailyLossUSDT
+	}
+	if req.MinAvailableBalanceUSDT.GreaterThanOrEqual(decimal.Zero) {
+		acct.RiskLimits.MinAvailableBalanceUSDT = req.MinAvailableBalanceUSDT
+	}
+	if req.MaxSyncAgeSeconds > 0 {
+		acct.RiskLimits.MaxSyncAgeSeconds = req.MaxSyncAgeSeconds
+	}
+	if req.MaxLeverage > 0 {
+		acct.RiskLimits.MaxLeverage = req.MaxLeverage
+	}
+	if req.AutomatedTrading != nil {
+		acct.AutomatedTrading = *req.AutomatedTrading
+	}
+	if req.CopyBuy != nil {
+		acct.CopyBuy = *req.CopyBuy
+	}
+	if req.CopySell != nil {
+		acct.CopySell = *req.CopySell
+	}
+	if req.CopyExit != nil {
+		acct.CopyExit = *req.CopyExit
+	}
+	if req.AllowSpot != nil {
+		acct.AllowSpot = *req.AllowSpot
+	}
+	if req.AllowDerivatives != nil {
+		acct.AllowDerivatives = *req.AllowDerivatives
+	}
+	acct.SyncStatus = s.deriveSyncStatusLocked(acct)
+	s.mu.Unlock()
+
+	s.recordAudit(orgID, userID, role, "RISK_LIMITS_UPDATED", "client_account", accountID,
+		fmt.Sprintf("max_qty=%s max_val=%s max_loss=%s lev=%d", req.MaxQtyPerTrade, req.MaxOrderValueUSDT, req.MaxDailyLossUSDT, req.MaxLeverage))
 	return acct, nil
 }
 
