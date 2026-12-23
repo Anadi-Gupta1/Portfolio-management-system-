@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Radio,
@@ -54,6 +54,16 @@ export const MasterCopyMonitorPage: React.FC = () => {
   const [policy, setPolicy] = useState<'ON_FILL' | 'ON_ACCEPT'>('ON_FILL');
   const [connectError, setConnectError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  useEffect(() => {
+    const id = window.setInterval(() => setNowMs(Date.now()), 250);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const nowDate = new Date(nowMs);
+  const utcClock = `${nowDate.toISOString().slice(0, 23).replace('T', ' ')} UTC`;
+  const localClock = `${nowDate.toLocaleTimeString(undefined, { hour12: false })}.${String(nowDate.getMilliseconds()).padStart(3, '0')}`;
 
   const { data: masterState = DEFAULT_MASTER_STATE } = useQuery({
     queryKey: ['master-connection'],
@@ -177,6 +187,9 @@ export const MasterCopyMonitorPage: React.FC = () => {
           <h1 className="text-xl font-bold tracking-tight">Master Copy-Trading Monitor</h1>
           <p className="text-xs text-muted-foreground">
             Trade directly on SharkExchange. ApexSync listens to your Master API and automatically replicates trades to eligible SharkExchange client accounts.
+          </p>
+          <p className="mt-1 font-mono text-[11px] text-muted-foreground tabular-nums">
+            {utcClock} · Local: {localClock}
           </p>
         </div>
         <div className="flex items-center gap-2">

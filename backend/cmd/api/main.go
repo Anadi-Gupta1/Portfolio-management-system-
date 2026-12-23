@@ -71,6 +71,13 @@ func main() {
 
 	hub := websocket.NewHub(cfg, logger)
 	notifSvc := notifications.NewService(logger)
+	notifSvc.ConfigureProviders(notifications.ProviderConfig{
+		EmailAPIKey:           cfg.EmailProviderAPIKey,
+		EmailFrom:             cfg.EmailFrom,
+		WhatsAppAPIToken:      cfg.WhatsAppAPIToken,
+		WhatsAppPhoneNumberID: cfg.WhatsAppPhoneNumberID,
+		WhatsAppAPIURL:        cfg.WhatsAppAPIURL,
+	})
 	tradingSvc := trading.NewService(cfg, logger, registry, hub, notifSvc)
 	sharkDirect := exchanges.NewSharkAdapter(cfg.SharkBaseURL, cfg.SharkTimeout)
 	listenerMgr := listener.NewListenerManager(sharkDirect, cfg.SharkWSURL, logger, tradingSvc.HandleDetectedMasterEvent)

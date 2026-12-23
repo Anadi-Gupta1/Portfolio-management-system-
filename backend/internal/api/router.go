@@ -124,6 +124,7 @@ func NewRouter(
 					"role":         c.GetString(middleware.ContextRoleKey),
 					"client_id":    c.GetString(middleware.ContextClientIDKey),
 					"email":        c.GetString(middleware.ContextEmailKey),
+					"aal":          c.GetString(middleware.ContextAALKey),
 					"trading_mode": cfg.TradingMode,
 				})
 			})
@@ -195,7 +196,7 @@ func NewRouter(
 				response.Created(c, "Client account created — awaiting API credential validation", acct)
 			})
 
-			protected.POST("/accounts/:id/connect", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+			protected.POST("/accounts/:id/connect", middleware.RequireRole("master_trader", "platform_admin"), middleware.RequireAAL2(cfg), func(c *gin.Context) {
 				var req trading.ConnectAPIRequest
 				if err := c.ShouldBindJSON(&req); err != nil {
 					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Exchange code, API key, and API secret are required")
@@ -216,7 +217,7 @@ func NewRouter(
 				response.OK(c, "Exchange credentials validated, encrypted, and connected", acct)
 			})
 
-			protected.POST("/accounts/:id/revoke", func(c *gin.Context) {
+			protected.POST("/accounts/:id/revoke", middleware.RequireAAL2(cfg), func(c *gin.Context) {
 				if err := tradingSvc.RevokeClientAPI(
 					c.Request.Context(),
 					c.GetString(middleware.ContextOrgIDKey),
@@ -231,7 +232,7 @@ func NewRouter(
 				response.OK(c, "API credentials revoked and automated trading disabled", gin.H{"account_id": c.Param("id")})
 			})
 
-			protected.POST("/accounts/:id/toggle-automation", func(c *gin.Context) {
+			protected.POST("/accounts/:id/toggle-automation", middleware.RequireAAL2(cfg), func(c *gin.Context) {
 				var req struct {
 					Enabled bool `json:"enabled"`
 				}
@@ -308,7 +309,7 @@ func NewRouter(
 				response.OK(c, "Master exchange connection status", tradingSvc.GetMasterStatus(c.GetString(middleware.ContextOrgIDKey)))
 			})
 
-			protected.POST("/master/connection", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+			protected.POST("/master/connection", middleware.RequireRole("master_trader", "platform_admin"), middleware.RequireAAL2(cfg), func(c *gin.Context) {
 				var req trading.ConnectMasterRequest
 				if err := c.ShouldBindJSON(&req); err != nil {
 					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "SharkExchange API key and secret are required")
@@ -342,7 +343,7 @@ func NewRouter(
 				response.OK(c, "Master SharkExchange API connection verified", st)
 			})
 
-			protected.POST("/master/connection/revoke", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+			protected.POST("/master/connection/revoke", middleware.RequireRole("master_trader", "platform_admin"), middleware.RequireAAL2(cfg), func(c *gin.Context) {
 				st, err := tradingSvc.RevokeMasterExchange(
 					c.Request.Context(),
 					c.GetString(middleware.ContextOrgIDKey),
@@ -356,7 +357,7 @@ func NewRouter(
 				response.OK(c, "Master SharkExchange API revoked and listener stopped", st)
 			})
 
-			protected.POST("/master/automation", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+			protected.POST("/master/automation", middleware.RequireRole("master_trader", "platform_admin"), middleware.RequireAAL2(cfg), func(c *gin.Context) {
 				var req struct {
 					AutoCopyEnabled   bool                       `json:"auto_copy_enabled"`
 					ReplicationPolicy listener.ReplicationPolicy `json:"replication_policy"`
@@ -397,7 +398,7 @@ func NewRouter(
 				response.OK(c, "Master SharkExchange positions", tradingSvc.ListMasterPositions(c.GetString(middleware.ContextOrgIDKey)))
 			})
 
-			protected.POST("/accounts/:id/verify-permissions", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+			protected.POST("/accounts/:id/verify-permissions", middleware.RequireRole("master_trader", "platform_admin"), middleware.RequireAAL2(cfg), func(c *gin.Context) {
 				var req struct {
 					PermissionStatus   string `json:"permission_status" binding:"required"`
 					WithdrawalDisabled bool   `json:"withdrawal_disabled"`
@@ -420,6 +421,77 @@ func NewRouter(
 					return
 				}
 				response.OK(c, "Client permissions verified", acct)
+			})
+
+			// Client-controlled authorization, credential rotation, and account sync
+			protected.POST("/accounts/:id/authorize", middleware.RequireAAL2(cfg), func(c *gin.Context) {
+				acct, err := tradingSvc.GrantClientAuthorization(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					c.GetString(middleware.ContextClientIDKey),
+					c.Param("id"),
+				)
+				if err != nil {
+					response.Error(c, http.StatusForbidden, "AUTHORIZE_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "Copy-trading authorization granted", acct)
+			})
+
+			protected.POST("/accounts/:id/revoke-authorization", middleware.RequireAAL2(cfg), func(c *gin.Context) {
+				acct, err := tradingSvc.RevokeClientAuthorization(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					c.GetString(middleware.ContextClientIDKey),
+					c.Param("id"),
+				)
+				if err != nil {
+					response.Error(c, http.StatusForbidden, "REVOKE_AUTH_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "Copy-trading authorization revoked", acct)
+			})
+
+			protected.POST("/accounts/:id/rotate-credentials", middleware.RequireAAL2(cfg), func(c *gin.Context) {
+				var req trading.ConnectAPIRequest
+				if err := c.ShouldBindJSON(&req); err != nil {
+					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Exchange code, API key, and API secret are required")
+					return
+				}
+				acct, err := tradingSvc.RotateClientCredentials(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					c.GetString(middleware.ContextClientIDKey),
+					c.Param("id"),
+					req,
+				)
+				if err != nil {
+					response.Error(c, http.StatusBadRequest, "ROTATE_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "Exchange credentials rotated", acct)
+			})
+
+			protected.POST("/accounts/:id/sync", func(c *gin.Context) {
+				acct, err := tradingSvc.SyncAccountNow(
+					c.Request.Context(),
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					c.GetString(middleware.ContextClientIDKey),
+					c.Param("id"),
+				)
+				if err != nil {
+					response.Error(c, http.StatusBadRequest, "SYNC_FAILED", err.Error())
+					return
+				}
+				response.OK(c, "Account synchronized", acct)
 			})
 
 			protected.POST("/trading/emergency-stop", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
@@ -462,6 +534,90 @@ func NewRouter(
 			protected.GET("/analytics/latency", func(c *gin.Context) {
 				recs := tradingSvc.ListLatency(c.GetString(middleware.ContextOrgIDKey))
 				response.OK(c, "Latency metrics retrieved", recs)
+			})
+
+			protected.GET("/latency/percentiles", func(c *gin.Context) {
+				f := trading.LatencyFilter{
+					ClientName:    c.Query("client"),
+					ExchangeCode:  c.Query("exchange"),
+					Symbol:        c.Query("symbol"),
+					MasterTradeID: c.Query("master_trade_id"),
+					OrderType:     c.Query("order_type"),
+					Status:        c.Query("status"),
+				}
+				if fromStr := c.Query("from"); fromStr != "" {
+					if t, err := time.Parse(time.RFC3339, fromStr); err == nil {
+						f.From = &t
+					}
+				}
+				if toStr := c.Query("to"); toStr != "" {
+					if t, err := time.Parse(time.RFC3339, toStr); err == nil {
+						f.To = &t
+					}
+				}
+				stats := tradingSvc.ComputeLatencyPercentiles(c.GetString(middleware.ContextOrgIDKey), f)
+				response.OK(c, "Latency percentiles P1-P100 computed", stats)
+			})
+
+			protected.GET("/reports/pnl", func(c *gin.Context) {
+				f := trading.PnLReportFilter{
+					ClientID:      c.Query("client_id"),
+					ExchangeCode:  c.Query("exchange"),
+					Symbol:        c.Query("symbol"),
+					MasterTradeID: c.Query("master_trade_id"),
+					Granularity:   c.Query("granularity"),
+					Timezone:      c.Query("timezone"),
+				}
+				if fromStr := c.Query("from"); fromStr != "" {
+					if t, err := time.Parse(time.RFC3339, fromStr); err == nil {
+						f.From = &t
+					}
+				}
+				if toStr := c.Query("to"); toStr != "" {
+					if t, err := time.Parse(time.RFC3339, toStr); err == nil {
+						f.To = &t
+					}
+				}
+				rep := tradingSvc.GeneratePnLReport(
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					c.GetString(middleware.ContextClientIDKey),
+					f,
+				)
+				response.OK(c, "P&L report generated", rep)
+			})
+
+			protected.GET("/reports/pnl/csv", func(c *gin.Context) {
+				rep := tradingSvc.GeneratePnLReport(
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextRoleKey),
+					c.GetString(middleware.ContextClientIDKey),
+					trading.PnLReportFilter{
+						Granularity: c.Query("granularity"),
+						Timezone:    c.Query("timezone"),
+					},
+				)
+				c.Header("Content-Type", "text/csv; charset=utf-8")
+				c.Header("Content-Disposition", "attachment; filename=apexsync_pnl_report.csv")
+				c.String(http.StatusOK, trading.FormatPnLReportCSV(rep))
+			})
+
+			protected.POST("/notifications/preferences", func(c *gin.Context) {
+				var req struct {
+					Channel   notifications.Channel `json:"channel" binding:"required"`
+					Recipient string                `json:"recipient"`
+				}
+				if err := c.ShouldBindJSON(&req); err != nil {
+					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "channel is required")
+					return
+				}
+				notifSvc.SetRecipientOptIn(
+					c.GetString(middleware.ContextOrgIDKey),
+					c.GetString(middleware.ContextUserIDKey),
+					req.Channel,
+					req.Recipient,
+				)
+				response.OK(c, "Notification preference saved", gin.H{"channel": req.Channel})
 			})
 
 			protected.GET("/notifications", func(c *gin.Context) {

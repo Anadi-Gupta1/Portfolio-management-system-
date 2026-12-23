@@ -327,11 +327,11 @@ func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobR
 		SubmittedAt:     apiStart.UTC(),
 		ExchangeOrderID: resp.ExchangeOrderID,
 		ExchangeResponse: map[string]any{
-			"status":      resp.Status,
-			"filledQty":   resp.FilledQty.String(),
-			"avgPrice":    resp.AvgFillPrice.String(),
-			"feeAmount":   resp.FeeAmount.String(),
-			"ackLatency":  resp.AckLatencyMs,
+			"status":     resp.Status,
+			"filledQty":  resp.FilledQty.String(),
+			"avgPrice":   resp.AvgFillPrice.String(),
+			"feeAmount":  resp.FeeAmount.String(),
+			"ackLatency": resp.AckLatencyMs,
 		},
 		ReconciliationStatus: "CONFIRMED",
 	})

@@ -24,39 +24,47 @@ import (
 type SizingMode string
 
 const (
-	SizingFixed        SizingMode = "FIXED_QUANTITY"
-	SizingMultiplier   SizingMode = "MASTER_MULTIPLIER"
-	SizingAllocation   SizingMode = "ALLOCATION_PERCENTAGE"
+	SizingFixed      SizingMode = "FIXED_QUANTITY"
+	SizingMultiplier SizingMode = "MASTER_MULTIPLIER"
+	SizingAllocation SizingMode = "ALLOCATION_PERCENTAGE"
 )
 
 type ClientAccount struct {
-	ID                     string          `json:"id"`
-	OrganizationID         string          `json:"organization_id"`
-	ClientID               string          `json:"client_id"`
-	ClientName             string          `json:"client_name"`
-	ExchangeCode           string          `json:"exchange_code"`
-	AccountLabel           string          `json:"account_label"`
-	AccountStatus          string          `json:"account_status"`
-	ConnectionStatus       string          `json:"connection_status"`
-	APIKeyMasked           string          `json:"api_key_masked"`
-	PermissionStatus       string          `json:"permission_status"`
-	WithdrawalDisabled     bool            `json:"withdrawal_disabled"`
-	AutomatedTrading       bool            `json:"automated_trading_enabled"`
-	CopyBuy                bool            `json:"copy_master_buy"`
-	CopySell               bool            `json:"copy_master_sell"`
-	CopyExit               bool            `json:"copy_master_exit"`
-	AllowSpot              bool            `json:"allow_spot_trading"`
-	AllowDerivatives       bool            `json:"allow_derivatives_trading"`
-	SizingMode             SizingMode      `json:"sizing_mode"`
-	FixedQuantity          decimal.Decimal `json:"fixed_quantity"`
-	MasterMultiplier       decimal.Decimal `json:"master_multiplier"`
-	AllocationPct          decimal.Decimal `json:"allocation_percentage"`
-	AvailableBalance       decimal.Decimal `json:"available_balance"`
-	OpenExposure           decimal.Decimal `json:"open_exposure"`
-	DailyRealizedPnL       decimal.Decimal `json:"daily_realized_pnl"`
-	TradesToday            int             `json:"trades_today"`
-	RiskLimits             risk.RiskLimits `json:"risk_limits"`
-	LastSyncAt             time.Time       `json:"last_sync_at"`
+	ID                       string          `json:"id"`
+	OrganizationID           string          `json:"organization_id"`
+	ClientID                 string          `json:"client_id"`
+	ClientName               string          `json:"client_name"`
+	ExchangeCode             string          `json:"exchange_code"`
+	AccountLabel             string          `json:"account_label"`
+	AccountStatus            string          `json:"account_status"`
+	ConnectionStatus         string          `json:"connection_status"`
+	SyncStatus               string          `json:"sync_status"`
+	LastSyncError            string          `json:"last_sync_error,omitempty"`
+	APIKeyMasked             string          `json:"api_key_masked"`
+	CredentialRevision       int             `json:"credential_revision"`
+	PermissionStatus         string          `json:"permission_status"`
+	PermissionEvidenceStatus string          `json:"permission_evidence_status"`
+	VerificationSource       string          `json:"verification_source"`
+	WithdrawalDisabled       bool            `json:"withdrawal_disabled"`
+	CopyAuthorized           bool            `json:"copy_authorized"`
+	AuthorizationRevokedAt   *time.Time      `json:"authorization_revoked_at,omitempty"`
+	AutomatedTrading         bool            `json:"automated_trading_enabled"`
+	CopyBuy                  bool            `json:"copy_master_buy"`
+	CopySell                 bool            `json:"copy_master_sell"`
+	CopyExit                 bool            `json:"copy_master_exit"`
+	AllowSpot                bool            `json:"allow_spot_trading"`
+	AllowDerivatives         bool            `json:"allow_derivatives_trading"`
+	SizingMode               SizingMode      `json:"sizing_mode"`
+	FixedQuantity            decimal.Decimal `json:"fixed_quantity"`
+	MasterMultiplier         decimal.Decimal `json:"master_multiplier"`
+	AllocationPct            decimal.Decimal `json:"allocation_percentage"`
+	AvailableBalance         decimal.Decimal `json:"available_balance"`
+	LockedBalance            decimal.Decimal `json:"locked_balance"`
+	OpenExposure             decimal.Decimal `json:"open_exposure"`
+	DailyRealizedPnL         decimal.Decimal `json:"daily_realized_pnl"`
+	TradesToday              int             `json:"trades_today"`
+	RiskLimits               risk.RiskLimits `json:"risk_limits"`
+	LastSyncAt               time.Time       `json:"last_sync_at"`
 }
 
 type ManagedPosition struct {
@@ -94,23 +102,23 @@ type MasterCommandRequest struct {
 }
 
 type AccountPreview struct {
-	AccountID       string          `json:"account_id"`
-	ClientName      string          `json:"client_name"`
-	ExchangeCode    string          `json:"exchange_code"`
-	Eligible        bool            `json:"eligible"`
-	FinalQuantity   decimal.Decimal `json:"final_quantity"`
+	AccountID        string          `json:"account_id"`
+	ClientName       string          `json:"client_name"`
+	ExchangeCode     string          `json:"exchange_code"`
+	Eligible         bool            `json:"eligible"`
+	FinalQuantity    decimal.Decimal `json:"final_quantity"`
 	AvailableBalance decimal.Decimal `json:"available_balance"`
-	FailedChecks    []string        `json:"failed_checks,omitempty"`
+	FailedChecks     []string        `json:"failed_checks,omitempty"`
 }
 
 type MasterCommandResponse struct {
-	MasterTradeID   string               `json:"master_trade_id"`
-	Status          string               `json:"status"`
-	TradingMode     config.TradingMode   `json:"trading_mode"`
-	EligibleCount   int                  `json:"eligible_count"`
-	IneligibleCount int                  `json:"ineligible_count"`
+	MasterTradeID   string                `json:"master_trade_id"`
+	Status          string                `json:"status"`
+	TradingMode     config.TradingMode    `json:"trading_mode"`
+	EligibleCount   int                   `json:"eligible_count"`
+	IneligibleCount int                   `json:"ineligible_count"`
 	Jobs            []execution.JobResult `json:"jobs"`
-	CreatedAt       time.Time            `json:"created_at"`
+	CreatedAt       time.Time             `json:"created_at"`
 }
 
 type AuditLogEntry struct {
@@ -841,29 +849,33 @@ func (s *Service) CreateClient(ctx context.Context, orgID, actorUserID, actorRol
 	}
 
 	acct := &ClientAccount{
-		ID:                 accountID,
-		OrganizationID:     orgID,
-		ClientID:           clientID,
-		ClientName:         req.DisplayName,
-		ExchangeCode:       req.ExchangeCode,
-		AccountLabel:       req.AccountLabel,
-		AccountStatus:      "ACTIVE",
-		ConnectionStatus:   "PENDING",
-		PermissionStatus:   "UNVERIFIED",
-		WithdrawalDisabled: false,
-		AutomatedTrading:   false, // Disabled until API connection is genuinely verified
-		CopyBuy:            true,
-		CopySell:           true,
-		CopyExit:           true,
-		AllowSpot:          true,
-		AllowDerivatives:   req.ExchangeCode != "binance",
-		SizingMode:         sizing,
-		FixedQuantity:      req.FixedQuantity,
-		MasterMultiplier:   mult,
-		AllocationPct:      req.AllocationPct,
-		AvailableBalance:   decimal.Zero,
-		OpenExposure:       decimal.Zero,
-		DailyRealizedPnL:   decimal.Zero,
+		ID:                       accountID,
+		OrganizationID:           orgID,
+		ClientID:                 clientID,
+		ClientName:               req.DisplayName,
+		ExchangeCode:             req.ExchangeCode,
+		AccountLabel:             req.AccountLabel,
+		AccountStatus:            "ACTIVE",
+		ConnectionStatus:         "PENDING",
+		SyncStatus:               SyncStateDisconnected,
+		PermissionStatus:         "UNVERIFIED",
+		PermissionEvidenceStatus: PermEvidenceUnverified,
+		VerificationSource:       "NONE",
+		WithdrawalDisabled:       false,
+		CopyAuthorized:           true,
+		AutomatedTrading:         false, // Disabled until API connection is genuinely verified
+		CopyBuy:                  true,
+		CopySell:                 true,
+		CopyExit:                 true,
+		AllowSpot:                true,
+		AllowDerivatives:         req.ExchangeCode != "binance",
+		SizingMode:               sizing,
+		FixedQuantity:            req.FixedQuantity,
+		MasterMultiplier:         mult,
+		AllocationPct:            req.AllocationPct,
+		AvailableBalance:         decimal.Zero,
+		OpenExposure:             decimal.Zero,
+		DailyRealizedPnL:         decimal.Zero,
 		RiskLimits: risk.RiskLimits{
 			RiskProtectionEnabled: true,
 			MaxQtyPerTrade:        maxQty,
@@ -974,12 +986,21 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 	acct.ConnectionStatus = "CONNECTED"
 	acct.APIKeyMasked = masked
 	acct.PermissionStatus = permStatus
-	acct.WithdrawalDisabled = withdrawalDisabled
-	if permStatus == "UNKNOWN" || !withdrawalDisabled {
+	if permStatus == "READ_TRADE" && withdrawalDisabled {
+		acct.PermissionEvidenceStatus = PermEvidenceVerified
+		acct.VerificationSource = "EXCHANGE_API"
+	} else {
+		acct.PermissionEvidenceStatus = PermEvidenceUnverified
+		acct.VerificationSource = "EXCHANGE_READ_ONLY"
 		acct.AutomatedTrading = false
+	}
+	acct.WithdrawalDisabled = withdrawalDisabled
+	if acct.CredentialRevision <= 0 {
+		acct.CredentialRevision = 1
 	}
 	acct.AvailableBalance = usdtAvail
 	acct.LastSyncAt = time.Now().UTC()
+	acct.SyncStatus = s.deriveSyncStatusLocked(acct)
 	s.mu.Unlock()
 
 	s.recordAudit(orgID, actorUserID, actorRole, "API_CONNECTED_AND_ENCRYPTED", "client_account", accountID,
@@ -1010,9 +1031,14 @@ func (s *Service) VerifyClientPermissions(ctx context.Context, orgID, actorUserI
 	s.mu.Lock()
 	acct.PermissionStatus = permStatus
 	acct.WithdrawalDisabled = withdrawalDisabled
-	if permStatus != "READ_TRADE" || !withdrawalDisabled {
+	acct.VerificationSource = "OPERATOR_ATTESTATION"
+	if permStatus == "READ_TRADE" && withdrawalDisabled {
+		acct.PermissionEvidenceStatus = PermEvidenceVerified
+	} else {
+		acct.PermissionEvidenceStatus = PermEvidenceRejected
 		acct.AutomatedTrading = false
 	}
+	acct.SyncStatus = s.deriveSyncStatusLocked(acct)
 	s.mu.Unlock()
 	s.recordAudit(orgID, actorUserID, actorRole, "CLIENT_PERMISSIONS_VERIFIED", "client_account", accountID,
 		fmt.Sprintf("perm=%s wd_disabled=%v", permStatus, withdrawalDisabled))
@@ -1050,6 +1076,7 @@ func (s *Service) RevokeClientAPI(ctx context.Context, orgID, actorUserID, actor
 func (s *Service) StartWorkers(ctx context.Context) {
 	s.pool.Start(ctx)
 	go s.runDurableJobRecoveryLoop(ctx)
+	go s.runBackgroundAccountSyncLoop(ctx)
 }
 
 func (s *Service) recordExecutionAttempt(rec execution.AttemptRecord) {
@@ -1122,6 +1149,19 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 			j.ExchangeOrderID, decimal.Zero, decimal.Zero, j.RequestedQuantity, decimal.Zero,
 			"CLIENT_ACCOUNT_MISSING", "Client account not found during worker dispatch", "REQUIRED", nil, nil)
 		return
+	}
+	// Pre-submission authorization & emergency stop revalidation (for new entries, not reconciliations)
+	if targetStatus != execution.StatusRECONCILIATION_REQUIRED {
+		s.mu.RLock()
+		authorized := acct.CopyAuthorized && acct.AutomatedTrading && acct.AccountStatus == "ACTIVE"
+		emerg := s.globalEmergencyStop || s.orgEmergencyStop[j.OrganizationID]
+		s.mu.RUnlock()
+		if !authorized || (emerg && !j.ReduceOnly) {
+			_ = s.repo.UpdateExecutionJobLifecycle(ctx, j.OrganizationID, owner, j.ID, string(execution.StatusCANCELLED),
+				j.ExchangeOrderID, decimal.Zero, decimal.Zero, decimal.Zero, decimal.Zero,
+				"PRE_SUBMIT_AUTH_REVOKED", "Authorization revoked or emergency stop active before submission", "NONE", nil, nil)
+			return
+		}
 	}
 	dec, _, credErr := s.repo.LoadDecryptedCredentials(ctx, j.OrganizationID, owner, "master_trader", acct.ID)
 	if credErr != nil {
@@ -1732,21 +1772,25 @@ func (s *Service) toRiskAccountState(a *ClientAccount) risk.AccountState {
 		loss = a.DailyRealizedPnL.Abs()
 	}
 	return risk.AccountState{
-		AccountID:               a.ID,
-		AccountEnabled:          a.AccountStatus == "ACTIVE",
-		ConnectionHealthy:       a.ConnectionStatus == "CONNECTED",
-		PermissionStatus:        a.PermissionStatus,
-		WithdrawalDisabled:      a.WithdrawalDisabled,
-		AutomatedTradingEnabled: a.AutomatedTrading,
-		CopyBuy:                 a.CopyBuy,
-		CopySell:                a.CopySell,
-		CopyExit:                a.CopyExit,
-		AllowSpot:               a.AllowSpot,
-		AllowDerivatives:        a.AllowDerivatives,
-		AvailableBalance:        a.AvailableBalance,
-		CurrentOpenExposure:     a.OpenExposure,
-		DailyRealizedLoss:       loss,
-		TradesToday:             a.TradesToday,
+		AccountID:                a.ID,
+		AccountEnabled:           a.AccountStatus == "ACTIVE",
+		ConnectionHealthy:        a.ConnectionStatus == "CONNECTED",
+		SyncStatus:               a.SyncStatus,
+		LastSyncAt:               a.LastSyncAt,
+		CopyAuthorized:           a.CopyAuthorized,
+		PermissionStatus:         a.PermissionStatus,
+		PermissionEvidenceStatus: a.PermissionEvidenceStatus,
+		WithdrawalDisabled:       a.WithdrawalDisabled,
+		AutomatedTradingEnabled:  a.AutomatedTrading,
+		CopyBuy:                  a.CopyBuy,
+		CopySell:                 a.CopySell,
+		CopyExit:                 a.CopyExit,
+		AllowSpot:                a.AllowSpot,
+		AllowDerivatives:         a.AllowDerivatives,
+		AvailableBalance:         a.AvailableBalance,
+		CurrentOpenExposure:      a.OpenExposure,
+		DailyRealizedLoss:        loss,
+		TradesToday:              a.TradesToday,
 	}
 }
 
@@ -1882,29 +1926,40 @@ func (s *Service) seedDemoAccounts() {
 		if i == 9 {
 			connStatus = "DISCONNECTED" // Client 10 disconnected in demo
 		}
+		syncSt := SyncStateReady
+		if connStatus != "CONNECTED" {
+			syncSt = SyncStateDisconnected
+		} else if !autoEnabled {
+			syncSt = SyncStateTradingDisabled
+		}
 		s.accounts[id] = &ClientAccount{
-			ID:                 id,
-			OrganizationID:     "org-default",
-			ClientID:           cid,
-			ClientName:         name,
-			ExchangeCode:       "shark",
-			AccountLabel:       fmt.Sprintf("Shark Futures #%02d", i+1),
-			AccountStatus:      "ACTIVE",
-			ConnectionStatus:   connStatus,
-			APIKeyMasked:       fmt.Sprintf("shrk_****_%04d", 1000+i),
-			PermissionStatus:   "READ_TRADE",
-			WithdrawalDisabled: true,
-			AutomatedTrading:   autoEnabled,
-			CopyBuy:            true,
-			CopySell:           true,
-			CopyExit:           true,
-			AllowSpot:          true,
-			AllowDerivatives:   true,
-			SizingMode:         SizingMultiplier,
-			MasterMultiplier:   decimal.NewFromFloat(1.0),
-			AvailableBalance:   decimal.NewFromFloat(float64(15000 + i*2500)),
-			OpenExposure:       decimal.Zero,
-			DailyRealizedPnL:   decimal.Zero,
+			ID:                       id,
+			OrganizationID:           "org-default",
+			ClientID:                 cid,
+			ClientName:               name,
+			ExchangeCode:             "shark",
+			AccountLabel:             fmt.Sprintf("Shark Futures #%02d", i+1),
+			AccountStatus:            "ACTIVE",
+			ConnectionStatus:         connStatus,
+			SyncStatus:               syncSt,
+			APIKeyMasked:             fmt.Sprintf("shrk_****_%04d", 1000+i),
+			CredentialRevision:       1,
+			PermissionStatus:         "READ_TRADE",
+			PermissionEvidenceStatus: PermEvidenceVerified,
+			VerificationSource:       "DEMO_FIXTURE",
+			WithdrawalDisabled:       true,
+			CopyAuthorized:           true,
+			AutomatedTrading:         autoEnabled,
+			CopyBuy:                  true,
+			CopySell:                 true,
+			CopyExit:                 true,
+			AllowSpot:                true,
+			AllowDerivatives:         true,
+			SizingMode:               SizingMultiplier,
+			MasterMultiplier:         decimal.NewFromFloat(1.0),
+			AvailableBalance:         decimal.NewFromFloat(float64(15000 + i*2500)),
+			OpenExposure:             decimal.Zero,
+			DailyRealizedPnL:         decimal.Zero,
 			RiskLimits: risk.RiskLimits{
 				RiskProtectionEnabled: true,
 				MaxQtyPerTrade:        decimal.NewFromFloat(2.0),

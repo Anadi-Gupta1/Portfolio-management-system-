@@ -61,41 +61,41 @@ type CreatedAccountRecord struct {
 }
 
 type HydratedClientAccount struct {
-	ID                     string
-	OrganizationID         string
-	ClientID               string
-	ClientName             string
-	ExchangeCode           string
-	AccountLabel           string
-	AccountStatus          string
-	ConnectionStatus       string
-	APIKeyMasked           string
-	PermissionStatus       string
-	WithdrawalDisabled     bool
-	AutomatedTrading       bool
-	CopyBuy                bool
-	CopySell               bool
-	CopyExit               bool
-	AllowSpot              bool
-	AllowDerivatives       bool
-	SizingMode             string
-	FixedQuantity          decimal.Decimal
-	MasterMultiplier       decimal.Decimal
-	AllocationPct          decimal.Decimal
-	AvailableBalance       decimal.Decimal
-	MaxQtyPerTrade         decimal.Decimal
-	MaxOrderValueUSDT      decimal.Decimal
-	MaxOpenExposureUSDT    decimal.Decimal
-	MaxDailyLossUSDT       decimal.Decimal
-	MaxOpenPositions       int
-	MaxTradesPerDay        int
-	MaxPriceDeviationPct   decimal.Decimal
-	MaxLeverage            int
-	AllowedSymbols         []string
-	AllowedExchanges       []string
-	AllowedMarketTypes     []string
-	RiskProtectionEnabled  bool
-	LastSyncAt             time.Time
+	ID                    string
+	OrganizationID        string
+	ClientID              string
+	ClientName            string
+	ExchangeCode          string
+	AccountLabel          string
+	AccountStatus         string
+	ConnectionStatus      string
+	APIKeyMasked          string
+	PermissionStatus      string
+	WithdrawalDisabled    bool
+	AutomatedTrading      bool
+	CopyBuy               bool
+	CopySell              bool
+	CopyExit              bool
+	AllowSpot             bool
+	AllowDerivatives      bool
+	SizingMode            string
+	FixedQuantity         decimal.Decimal
+	MasterMultiplier      decimal.Decimal
+	AllocationPct         decimal.Decimal
+	AvailableBalance      decimal.Decimal
+	MaxQtyPerTrade        decimal.Decimal
+	MaxOrderValueUSDT     decimal.Decimal
+	MaxOpenExposureUSDT   decimal.Decimal
+	MaxDailyLossUSDT      decimal.Decimal
+	MaxOpenPositions      int
+	MaxTradesPerDay       int
+	MaxPriceDeviationPct  decimal.Decimal
+	MaxLeverage           int
+	AllowedSymbols        []string
+	AllowedExchanges      []string
+	AllowedMarketTypes    []string
+	RiskProtectionEnabled bool
+	LastSyncAt            time.Time
 }
 
 type ActiveMasterBootstrap struct {

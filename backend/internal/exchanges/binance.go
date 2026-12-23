@@ -114,9 +114,9 @@ func (b *BinanceAdapter) ValidateCredentials(ctx context.Context, creds Credenti
 	}
 
 	var perms struct {
-		EnableReading          bool `json:"enableReading"`
-		EnableSpotAndMargin    bool `json:"enableSpotAndMarginTrading"`
-		EnableWithdrawals      bool `json:"enableWithdrawals"`
+		EnableReading       bool `json:"enableReading"`
+		EnableSpotAndMargin bool `json:"enableSpotAndMarginTrading"`
+		EnableWithdrawals   bool `json:"enableWithdrawals"`
 	}
 	if err := json.Unmarshal(raw, &perms); err != nil {
 		return "INVALID", false, fmt.Errorf("decode binance apiRestrictions: %w", err)
@@ -217,12 +217,12 @@ func (b *BinanceAdapter) PlaceOrder(ctx context.Context, creds Credentials, req 
 		return nil, fmt.Errorf("%w: HTTP %d", ErrOrderRejected, status)
 	}
 	var parsed struct {
-		OrderID             int64  `json:"orderId"`
-		ClientOrderID       string `json:"clientOrderId"`
-		Status              string `json:"status"`
-		ExecutedQty         string `json:"executedQty"`
-		CumulativeQuoteQty  string `json:"cummulativeQuoteQty"`
-		TransactTime        int64  `json:"transactTime"`
+		OrderID            int64  `json:"orderId"`
+		ClientOrderID      string `json:"clientOrderId"`
+		Status             string `json:"status"`
+		ExecutedQty        string `json:"executedQty"`
+		CumulativeQuoteQty string `json:"cummulativeQuoteQty"`
+		TransactTime       int64  `json:"transactTime"`
 	}
 	if err := json.Unmarshal(raw, &parsed); err != nil {
 		return nil, fmt.Errorf("%w: decode binance order response", ErrTimeoutUnknown)

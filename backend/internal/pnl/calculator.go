@@ -8,12 +8,12 @@ import (
 const CostBasisWeightedAverage = "WEIGHTED_AVERAGE"
 
 type PositionBook struct {
-	Quantity          decimal.Decimal
-	AvgEntryPrice     decimal.Decimal
-	RealizedPnL       decimal.Decimal
-	TotalFees         decimal.Decimal
-	TotalFunding      decimal.Decimal
-	CostBasisMethod   string
+	Quantity        decimal.Decimal
+	AvgEntryPrice   decimal.Decimal
+	RealizedPnL     decimal.Decimal
+	TotalFees       decimal.Decimal
+	TotalFunding    decimal.Decimal
+	CostBasisMethod string
 }
 
 type FillInput struct {

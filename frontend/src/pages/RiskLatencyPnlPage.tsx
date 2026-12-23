@@ -131,23 +131,35 @@ export const LatencyAnalyticsPage: React.FC = () => {
     queryFn: () => (isDemoToken ? Promise.resolve(INITIAL_DEMO_EXECUTIONS) : tradingApi.getExecutions()),
   });
 
+  const { data: serverStats } = useQuery({
+    queryKey: ['latency-percentiles'],
+    queryFn: () => tradingApi.getLatencyPercentiles(),
+    enabled: !isDemoToken,
+  });
+
   const sorted = [...executions].map((e) => e.worker_latency_ms).sort((a, b) => a - b);
-  const pct = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))] : 0);
+  const pct = (p: number) => {
+    if (serverStats?.percentiles?.[String(p)] !== undefined) {
+      return serverStats.percentiles[String(p)];
+    }
+    return sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))] : 0;
+  };
 
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-xl font-bold tracking-tight">Execution Latency Analytics</h1>
+        <h1 className="text-xl font-bold tracking-tight">Execution Latency Analytics (P1–P100)</h1>
         <p className="text-xs text-muted-foreground">
-          High-resolution monotonic measurements separating worker processing from exchange API acknowledgement
+          High-resolution monotonic measurements separating worker processing, exchange API acknowledgement, and parallel distribution skew
         </p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-4">
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">P50 Worker</p><p className="mt-1 text-xl font-bold tabular-nums">{pct(50)} ms</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">P95 Worker</p><p className="mt-1 text-xl font-bold tabular-nums">{pct(95)} ms</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">P99 Worker</p><p className="mt-1 text-xl font-bold tabular-nums">{pct(99)} ms</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Max Observed</p><p className="mt-1 text-xl font-bold tabular-nums">{sorted[sorted.length - 1] || 0} ms</p></CardContent></Card>
+      <div className="grid gap-4 sm:grid-cols-5">
+        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">P50 Worker</p><p className="mt-1 text-xl font-bold tabular-nums">{serverStats?.median_ms ?? pct(50)} ms</p></CardContent></Card>
+        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">P90 Worker</p><p className="mt-1 text-xl font-bold tabular-nums">{serverStats?.p90_ms ?? pct(90)} ms</p></CardContent></Card>
+        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">P95 Worker</p><p className="mt-1 text-xl font-bold tabular-nums">{serverStats?.p95_ms ?? pct(95)} ms</p></CardContent></Card>
+        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">P99 Worker</p><p className="mt-1 text-xl font-bold tabular-nums">{serverStats?.p99_ms ?? pct(99)} ms</p></CardContent></Card>
+        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Distribution Skew</p><p className="mt-1 text-xl font-bold tabular-nums">{serverStats?.distribution_skew_ms ?? 0} ms</p></CardContent></Card>
       </div>
 
       <Card>

@@ -33,17 +33,27 @@ type Config struct {
 	DBMaxConns  int32
 	DBMinConns  int32
 
-	SupabaseJWTSecret   string
-	SupabaseJWTIssuer   string
-	SupabaseJWTAudience string
+	SupabaseURL            string
+	SupabasePublishableKey string
+	SupabaseJWTSecret      string
+	SupabaseJWTIssuer      string
+	SupabaseJWTAudience    string
 
-	EncryptionKeyProvider   string
-	CredentialMasterKeyB64  string
+	EncryptionKeyProvider  string
+	CredentialMasterKeyB64 string
 
-	WorkerPoolSize          int
-	MaxConcurrencyPerExch   int
-	ExecutionTimeout        time.Duration
-	ReconciliationInterval  time.Duration
+	WorkerPoolSize         int
+	MaxConcurrencyPerExch  int
+	ExecutionTimeout       time.Duration
+	ReconciliationInterval time.Duration
+	AccountSyncInterval    time.Duration
+	AccountMaxSyncAge      time.Duration
+
+	EmailProviderAPIKey   string
+	EmailFrom             string
+	WhatsAppAPIToken      string
+	WhatsAppPhoneNumberID string
+	WhatsAppAPIURL        string
 
 	SharkBaseURL   string
 	SharkWSURL     string
@@ -81,6 +91,8 @@ func Load() (*Config, error) {
 		DatabaseURL:            getEnv("DATABASE_URL", ""),
 		DBMaxConns:             int32(getEnvInt("DB_MAX_CONNS", 25)),
 		DBMinConns:             int32(getEnvInt("DB_MIN_CONNS", 5)),
+		SupabaseURL:            getEnv("SUPABASE_URL", ""),
+		SupabasePublishableKey: getEnv("SUPABASE_PUBLISHABLE_KEY", getEnv("VITE_SUPABASE_PUBLISHABLE_KEY", "")),
 		SupabaseJWTSecret:      getEnv("SUPABASE_JWT_SECRET", ""),
 		SupabaseJWTIssuer:      getEnv("SUPABASE_JWT_ISSUER", ""),
 		SupabaseJWTAudience:    getEnv("SUPABASE_JWT_AUDIENCE", "authenticated"),
@@ -90,6 +102,13 @@ func Load() (*Config, error) {
 		MaxConcurrencyPerExch:  getEnvInt("MAX_CONCURRENCY_PER_EXCHANGE", 8),
 		ExecutionTimeout:       time.Duration(getEnvInt("EXECUTION_TIMEOUT_MS", 10000)) * time.Millisecond,
 		ReconciliationInterval: time.Duration(getEnvInt("RECONCILIATION_INTERVAL_SECONDS", 15)) * time.Second,
+		AccountSyncInterval:    time.Duration(getEnvInt("ACCOUNT_SYNC_INTERVAL_SECONDS", 30)) * time.Second,
+		AccountMaxSyncAge:      time.Duration(getEnvInt("ACCOUNT_MAX_SYNC_AGE_SECONDS", 300)) * time.Second,
+		EmailProviderAPIKey:    getEnv("RESEND_API_KEY", getEnv("SMTP_PASSWORD", "")),
+		EmailFrom:              getEnv("EMAIL_FROM", ""),
+		WhatsAppAPIToken:       getEnv("WHATSAPP_ACCESS_TOKEN", ""),
+		WhatsAppPhoneNumberID:  getEnv("WHATSAPP_PHONE_NUMBER_ID", ""),
+		WhatsAppAPIURL:         getEnv("WHATSAPP_API_URL", "https://graph.facebook.com/v20.0"),
 		SharkBaseURL:           getEnv("SHARK_EXCHANGE_BASE_URL", "https://api.sharkexchange.in"),
 		SharkWSURL:             getEnv("SHARK_EXCHANGE_WS_URL", "wss://fawss-uds.sharkexchange.in/auth-stream"),
 		SharkTimeout:           time.Duration(getEnvInt("SHARK_EXCHANGE_TIMEOUT_MS", 8000)) * time.Millisecond,

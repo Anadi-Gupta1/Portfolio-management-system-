@@ -2,7 +2,9 @@ package middleware
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -23,6 +25,7 @@ const (
 	ContextRoleKey     = "auth_role"
 	ContextClientIDKey = "auth_client_id"
 	ContextEmailKey    = "auth_email"
+	ContextAALKey      = "auth_aal"
 )
 
 type AuthClaims struct {
@@ -31,6 +34,7 @@ type AuthClaims struct {
 	Role     string `json:"role"`
 	ClientID string `json:"client_id,omitempty"`
 	Email    string `json:"email"`
+	AAL      string `json:"aal,omitempty"`
 	jwt.RegisteredClaims
 }
 
@@ -183,11 +187,21 @@ func Auth(cfg *config.Config) gin.HandlerFunc {
 		c.Set(ContextRoleKey, claims.Role)
 		c.Set(ContextClientIDKey, claims.ClientID)
 		c.Set(ContextEmailKey, claims.Email)
+		aal := claims.AAL
+		if aal == "" {
+			aal = "aal1"
+		}
+		c.Set(ContextAALKey, aal)
 		c.Next()
 	}
 }
 
 func VerifyToken(cfg *config.Config, tokenStr string) (*AuthClaims, error) {
+	// When SupabaseURL + SupabasePublishableKey are configured (and not using local dev HS256 secret),
+	// verify the live token against Supabase Auth `/auth/v1/user` and extract AAL & app_metadata claims.
+	if cfg.SupabaseURL != "" && cfg.SupabasePublishableKey != "" && cfg.SupabaseJWTSecret == "" {
+		return verifyWithSupabaseServer(cfg, tokenStr)
+	}
 	if cfg.SupabaseJWTSecret == "" {
 		return nil, errors.New("JWT signing secret not configured")
 	}
@@ -219,6 +233,26 @@ func VerifyToken(cfg *config.Config, tokenStr string) (*AuthClaims, error) {
 	return claims, nil
 }
 
+// RequireAAL2 enforces verified multi-factor authentication (AAL2) for sensitive
+// credential, authorization, risk, and live-trading operations in PAPER/LIVE/production.
+// In local DEMO mode (when AppEnv != "production" and TradingMode == "DEMO"), local demo
+// sessions are permitted unless explicitly downgraded.
+func RequireAAL2(cfg *config.Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		if cfg != nil && cfg.AppEnv != "production" && cfg.TradingMode == config.ModeDemo {
+			c.Next()
+			return
+		}
+		aal := c.GetString(ContextAALKey)
+		if aal != "aal2" {
+			response.Error(c, http.StatusForbidden, "MFA_REQUIRED", "Verified MFA (AAL2) is required for this sensitive operation")
+			c.Abort()
+			return
+		}
+		c.Next()
+	}
+}
+
 func RequireRole(allowedRoles ...string) gin.HandlerFunc {
 	allowed := make(map[string]struct{}, len(allowedRoles))
 	for _, r := range allowedRoles {
@@ -233,4 +267,100 @@ func RequireRole(allowedRoles ...string) gin.HandlerFunc {
 		}
 		c.Next()
 	}
+}
+
+func verifyWithSupabaseServer(cfg *config.Config, tokenStr string) (*AuthClaims, error) {
+	if len(tokenStr) > 8192 || tokenStr == "" {
+		return nil, errors.New("invalid token length")
+	}
+	issuer := strings.TrimRight(cfg.SupabaseURL, "/") + "/auth/v1"
+	req, err := http.NewRequest(http.MethodGet, issuer+"/user", nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+tokenStr)
+	req.Header.Set("apikey", cfg.SupabasePublishableKey)
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, errors.New("supabase auth verification failed")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, errors.New("supabase session invalid or expired")
+	}
+	var supaUser struct {
+		ID          string         `json:"id"`
+		Email       string         `json:"email"`
+		AppMetadata map[string]any `json:"app_metadata"`
+	}
+	if err := json.NewDecoder(io.LimitReader(resp.Body, 128<<10)).Decode(&supaUser); err != nil {
+		return nil, errors.New("invalid supabase user payload")
+	}
+
+	var rawClaims struct {
+		jwt.RegisteredClaims
+		AAL      string `json:"aal"`
+		OrgID    string `json:"org_id"`
+		Role     string `json:"role"`
+		AppRole  string `json:"app_role"`
+		ClientID string `json:"client_id"`
+	}
+	if _, _, err := jwt.NewParser().ParseUnverified(tokenStr, &rawClaims); err != nil {
+		return nil, errors.New("malformed jwt")
+	}
+	vld := jwt.NewValidator(
+		jwt.WithIssuer(issuer),
+		jwt.WithAudience("authenticated"),
+		jwt.WithExpirationRequired(),
+	)
+	if supaUser.ID == "" || supaUser.ID != rawClaims.Subject || vld.Validate(&rawClaims) != nil {
+		return nil, errors.New("supabase token subject/expiry validation failed")
+	}
+
+	appRole := rawClaims.AppRole
+	if appRole == "" {
+		if r, ok := supaUser.AppMetadata["role"].(string); ok {
+			appRole = r
+		}
+	}
+	if appRole == "" {
+		appRole = "client"
+	}
+	if appRole != "master_trader" && appRole != "client" && appRole != "platform_admin" {
+		return nil, errors.New("invalid role claim")
+	}
+	orgID := rawClaims.OrgID
+	if orgID == "" {
+		if o, ok := supaUser.AppMetadata["org_id"].(string); ok {
+			orgID = o
+		}
+	}
+	if orgID == "" {
+		return nil, errors.New("missing organization claim")
+	}
+	clientID := rawClaims.ClientID
+	if clientID == "" {
+		if cid, ok := supaUser.AppMetadata["client_id"].(string); ok {
+			clientID = cid
+		}
+	}
+	aal := rawClaims.AAL
+	if aal == "" {
+		aal = "aal1"
+	}
+	return &AuthClaims{
+		UserID:           supaUser.ID,
+		OrgID:            orgID,
+		Role:             appRole,
+		ClientID:         clientID,
+		Email:            supaUser.Email,
+		AAL:              aal,
+		RegisteredClaims: rawClaims.RegisteredClaims,
+	}, nil
 }

@@ -219,6 +219,52 @@ export const tradingApi = {
       method: 'POST',
       body: JSON.stringify({ enabled }),
     }),
+  authorizeAccount: (accountId: string) =>
+    apiRequest<ClientAccount>(`/accounts/${accountId}/authorize`, { method: 'POST' }),
+  revokeAccountAuthorization: (accountId: string) =>
+    apiRequest<ClientAccount>(`/accounts/${accountId}/revoke-authorization`, { method: 'POST' }),
+  syncAccountNow: (accountId: string) =>
+    apiRequest<ClientAccount>(`/accounts/${accountId}/sync`, { method: 'POST' }),
+  getLatencyPercentiles: (params?: { exchange?: string; symbol?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.exchange) q.set('exchange', params.exchange);
+    if (params?.symbol) q.set('symbol', params.symbol);
+    const qs = q.toString();
+    return apiRequest<{
+      sample_count: number;
+      min_ms: number;
+      max_ms: number;
+      mean_ms: number;
+      median_ms: number;
+      p90_ms: number;
+      p95_ms: number;
+      p99_ms: number;
+      p99_9_ms: number;
+      distribution_skew_ms: number;
+      percentiles: Record<string, number>;
+      api_submission_p95_ms: number;
+    }>(`/latency/percentiles${qs ? `?${qs}` : ''}`);
+  },
+  getPnLReport: (params?: { granularity?: string; timezone?: string }) => {
+    const q = new URLSearchParams();
+    if (params?.granularity) q.set('granularity', params.granularity);
+    if (params?.timezone) q.set('timezone', params.timezone);
+    const qs = q.toString();
+    return apiRequest<{
+      timezone: string;
+      granularity: string;
+      total_fills: number;
+      gross_profit: string;
+      gross_loss: string;
+      net_realized_pnl: string;
+      unrealized_pnl: string;
+      total_fees: string;
+      open_exposure: string;
+      best_client?: string;
+      worst_client?: string;
+      top_coin?: string;
+    }>(`/reports/pnl${qs ? `?${qs}` : ''}`);
+  },
   getExchanges: () => apiRequest<ExchangeInfo[]>('/exchanges'),
   pauseExchange: (code: string, paused: boolean) =>
     apiRequest<{ code: string; paused: boolean }>(`/exchanges/${code}/pause`, {

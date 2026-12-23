@@ -136,14 +136,14 @@ type PositionHandler func(ctx context.Context, pos MasterPositionSnapshot)
 // Engine.IO / Socket.IO over WebSocket at `/auth-stream/{listenKey}` (obtained from
 // `POST /v1/retail/listen-key`) and runs periodic REST reconciliation.
 type SharkMasterListener struct {
-	adapter         *exchanges.SharkAdapter
-	wsBaseURL       string
-	logger          *slog.Logger
-	handler         EventHandler
-	posHandler      PositionHandler
-	store           DurableEventStore
-	pollPeriod      time.Duration
-	renewInterval   time.Duration
+	adapter       *exchanges.SharkAdapter
+	wsBaseURL     string
+	logger        *slog.Logger
+	handler       EventHandler
+	posHandler    PositionHandler
+	store         DurableEventStore
+	pollPeriod    time.Duration
+	renewInterval time.Duration
 
 	mu              sync.Mutex
 	running         bool
@@ -600,31 +600,31 @@ func (l *SharkMasterListener) ProcessTypedEventJSON(ctx context.Context, eventNa
 }
 
 type sharkOrderEventPayload struct {
-	OrderID       string `json:"orderId"`
-	AltOrderID    string `json:"i"`
-	TradeID       string `json:"tradeId"`
-	AltTradeID    string `json:"t"`
-	Symbol        string `json:"symbol"`
-	AltSymbol     string `json:"s"`
-	MarketType    string `json:"marketType"`
-	ProductType   string `json:"productType"`
-	PlaceType     string `json:"placeType"`
-	Side          string `json:"side"`
-	AltSide       string `json:"S"`
-	OrderType     string `json:"type"`
-	AltOrderType  string `json:"o"`
-	Price         string `json:"price"`
-	AltPrice      string `json:"p"`
-	Quantity      string `json:"quantity"`
-	AltQuantity   string `json:"q"`
-	ExecutedQty   string `json:"executedQty"`
-	AltExecQty    string `json:"z"`
-	AvgPrice      string `json:"avgPrice"`
-	AltAvgPrice   string `json:"ap"`
-	Status        string `json:"status"`
-	AltStatus     string `json:"X"`
-	ReduceOnly    bool   `json:"reduceOnly"`
-	PositionSide  string `json:"positionSide"`
+	OrderID      string `json:"orderId"`
+	AltOrderID   string `json:"i"`
+	TradeID      string `json:"tradeId"`
+	AltTradeID   string `json:"t"`
+	Symbol       string `json:"symbol"`
+	AltSymbol    string `json:"s"`
+	MarketType   string `json:"marketType"`
+	ProductType  string `json:"productType"`
+	PlaceType    string `json:"placeType"`
+	Side         string `json:"side"`
+	AltSide      string `json:"S"`
+	OrderType    string `json:"type"`
+	AltOrderType string `json:"o"`
+	Price        string `json:"price"`
+	AltPrice     string `json:"p"`
+	Quantity     string `json:"quantity"`
+	AltQuantity  string `json:"q"`
+	ExecutedQty  string `json:"executedQty"`
+	AltExecQty   string `json:"z"`
+	AvgPrice     string `json:"avgPrice"`
+	AltAvgPrice  string `json:"ap"`
+	Status       string `json:"status"`
+	AltStatus    string `json:"X"`
+	ReduceOnly   bool   `json:"reduceOnly"`
+	PositionSide string `json:"positionSide"`
 }
 
 func (l *SharkMasterListener) parseAndIngestOrderEvent(ctx context.Context, eventName string, payload []byte, source string) bool {

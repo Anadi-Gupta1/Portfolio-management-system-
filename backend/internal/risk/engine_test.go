@@ -16,6 +16,7 @@ func baseAccount() risk.AccountState {
 		AccountID:               "acct-01",
 		AccountEnabled:          true,
 		ConnectionHealthy:       true,
+		CopyAuthorized:          true,
 		PermissionStatus:        "READ_TRADE",
 		WithdrawalDisabled:      true,
 		AutomatedTradingEnabled: true,
