@@ -70,8 +70,18 @@ func TestDurableRecovery(t *testing.T) {
 	account, err := repo.CreateClientWithAccount(ctx, CreateClientInput{OrgID: org, ActorUserID: master, ActorRole: "master_trader", ClientCode: "fixture", DisplayName: "test", Email: client + "@example.invalid", ExchangeCode: "shark", SizingMode: "MASTER_MULTIPLIER", MasterMultiplier: one, MaxQtyPerTrade: one, MaxOrderValue: decimal.NewFromInt(100), MaxLeverage: 1})
 	check(err)
 	id := account.AccountID
+	if _, err := repo.SaveEncryptedCredentials(ctx, org, client, "client", id, "shark", payload, "READ_TRADE", true, one, true); err == nil {
+		t.Fatal("rotation without active key")
+	}
+
 	_, err = repo.SaveEncryptedCredentials(ctx, org, client, "client", id, "shark", payload, "READ_TRADE", true, decimal.NewFromInt(100), false)
 	check(err)
+	if _, err := repo.SaveEncryptedCredentials(ctx, org, master, "master_trader", id, "shark", payload, "READ_TRADE", true, one, true); err == nil {
+		t.Fatal("operator replaced client key")
+	}
+	if err := repo.SaveRefresh(ctx, org, master, id, 77, "CONNECTED", "READ_TRADE", true, one, decimal.Zero, true); err == nil {
+		t.Fatal("stale revision")
+	}
 	limits := Limits{Quantity: one, Value: decimal.NewFromInt(100), Loss: one, Leverage: 1, Buy: true, Spot: true}
 	check(repo.SetLimits(ctx, org, client, "client", id, limits))
 	limits.Sell = true
@@ -195,6 +205,18 @@ func TestDurableRecovery(t *testing.T) {
 		check(err)
 		if len(rows) != 0 {
 			t.Fatal("unexpected report rows")
+		}
+	}
+	for _, mode := range []string{"DEMO", "LIVE"} {
+		rows, err := Report(ctx, db, org, master, "master_trader", "", mode, time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+		check(err)
+		if len(rows) != 0 {
+			t.Fatal("mode isolation", mode)
+		}
+	}
+	for _, options := range []ReportOptions{{Period: "minute"}, {Group: "unknown"}} {
+		if _, err := GroupedReport(ctx, db, org, master, "master_trader", "", "PAPER", time.Now().Add(-time.Hour), time.Now(), options); err == nil {
+			t.Fatal("invalid options")
 		}
 	}
 	_, err = notifications.DailyPreferences(ctx, db, org, client, "client", &notifications.Preferences{InApp: true, Email: true})

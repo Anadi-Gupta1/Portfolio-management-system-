@@ -137,6 +137,17 @@ for (const role of ['master_trader', 'client']) {
       await page.getByLabel('Period', { exact: true }).selectOption('week');
       await report;
       await expect(page.getByText('event-42')).toBeVisible();
+      const download = page.waitForEvent('download');
+      await page.getByRole('button', { name: 'CSV' }).click();
+      const csv = await download;
+      expect(csv.suggestedFilename()).toMatch(/^confirmations-.*\.csv$/);
+      const text = await (await import('node:fs/promises')).readFile(await csv.path(), 'utf8');
+      expect(text).toContain('event-42');
+      expect(text).toContain('BTC/USDT');
+      await page.getByLabel('From UTC').fill('2026-05-02');
+      await page.getByLabel('Through UTC').fill('2026-05-01');
+      await expect(page.getByText('Choose a valid date range.')).toBeVisible();
+      await expect(page.getByRole('button', { name: 'CSV' })).toBeDisabled();
     }
     expect(await page.evaluate(() => Object.values(localStorage).join(''))).not.toContain(
       'access_token',
