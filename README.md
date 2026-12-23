@@ -37,6 +37,7 @@ ApexSync observes trades placed on the master exchange and distributes eligible 
 
 See [`docs/`](docs/) for complete architectural, database, API, security, exchange integration, testing, and operations documentation:
 
+- [Engineering handbook](docs/APEXSYNC_HANDBOOK.md) · [Illustrated PDF](docs/APEXSYNC_HANDBOOK.pdf)
 - [Architecture](docs/ARCHITECTURE.md)
 - [Database Schema](docs/DATABASE_SCHEMA.md)
 - [API Documentation](docs/API_DOCUMENTATION.md)

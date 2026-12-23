@@ -16,3 +16,14 @@ Run `go test -v -run TestParallelBatches -count=1 ./internal/execution` from bac
 Spread is the last minus first adapter call timestamp within a batch. Durations start when a worker dequeues its job and include semaphore wait. Throughput includes enqueue through pool shutdown. Allocations use process-wide TotalAlloc differences. Goroutines are sampled after enqueue.
 
 These results exclude the parser, SQL, authentication, credential retrieval, WebSocket delivery, risk queries and exchange networks. The durable service wakes after local commits and job completions. The one-second poll provides a fallback. Claims are bounded by available worker capacity (default 16 per API process). The separate PostgreSQL workflow test took 0.15 seconds in one local run with two eligible clients, including entry, recovery and exit. That duration measures the whole fixture. The worker benchmark cannot predict real distribution latency. Queue depth, CPU, database load, recovery duration and browser delivery timing were not profiled. No simultaneity or production throughput guarantee follows from this sample.
+
+## Master stream interruption
+
+Run `go test -race -v -count=1 -run TestVirtualEnvironment ./internal/trading` from backend. The adapted GitHub fixture uses localhost HTTP and WebSocket endpoints, an in-memory service, 20 workers, 20 exchange slots and a simulated 25–40 ms downstream delay.
+
+| Master event path | Detection ms | Dispatch spread ms | Total through observation ms |
+| --- | ---: | ---: | ---: |
+| 30 ms stream delay | 32.2 | 1.496 | 78.2 |
+| 350 ms delay, disconnect and REST recovery | 1685.0 | 4.487 | 1735.3 |
+
+Each scenario observed 20 filled jobs for 20 distinct accounts and exactly 20 submission requests. One sample per condition. Detection starts before master connection setup. Total includes the test polling interval. These timings do not include PostgreSQL or real exchange traffic.
