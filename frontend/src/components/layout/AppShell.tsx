@@ -1,3 +1,4 @@
+import {auth} from '@/lib/auth';
 import React, { useState } from 'react';
 import { NavLink, Outlet, useNavigate } from 'react-router-dom';
 import {
@@ -76,6 +77,7 @@ export const AppShell: React.FC = () => {
   };
 
   const handleLogout = () => {
+    void auth?.signOut({scope:"local"});
     logout();
     navigate('/login');
   };

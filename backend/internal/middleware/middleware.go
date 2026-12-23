@@ -13,6 +13,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"github.com/trading-platform/backend/internal/config"
+	"github.com/trading-platform/backend/internal/database"
 	"github.com/trading-platform/backend/internal/response"
 	"golang.org/x/time/rate"
 )
@@ -71,7 +72,7 @@ func CORS(allowedOrigins []string) gin.HandlerFunc {
 			c.Header("Access-Control-Allow-Origin", origin)
 			c.Header("Vary", "Origin")
 			c.Header("Access-Control-Allow-Credentials", "true")
-			c.Header("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Request-ID, Idempotency-Key")
+			c.Header("Access-Control-Allow-Headers", "Authorization, X-Organization, Content-Type, X-Request-ID, Idempotency-Key")
 			c.Header("Access-Control-Allow-Methods", "GET, POST, PUT, PATCH, DELETE, OPTIONS")
 		}
 		if c.Request.Method == http.MethodOptions {
@@ -162,7 +163,7 @@ func Recovery(logger *slog.Logger) gin.HandlerFunc {
 	}
 }
 
-func Auth(cfg *config.Config) gin.HandlerFunc {
+func Auth(cfg *config.Config, db *database.DB) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		authHeader := strings.TrimSpace(c.GetHeader("Authorization"))
 		if authHeader == "" || !strings.HasPrefix(authHeader, "Bearer ") {
@@ -171,7 +172,7 @@ func Auth(cfg *config.Config) gin.HandlerFunc {
 			return
 		}
 		tokenStr := strings.TrimSpace(strings.TrimPrefix(authHeader, "Bearer "))
-		claims, err := VerifyToken(cfg, tokenStr)
+		claims, err := Session(c.Request.Context(), cfg, db, tokenStr, c.GetHeader("X-Organization"))
 		if err != nil {
 			response.Error(c, http.StatusUnauthorized, "INVALID_TOKEN", "Authentication token is invalid or expired")
 			c.Abort()

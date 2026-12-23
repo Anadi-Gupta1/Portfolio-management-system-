@@ -1,3 +1,5 @@
+import {auth} from '@/lib/auth';
+import {SecureLogin} from '@/pages/SecureLogin';
 import React from 'react';
 import { BrowserRouter, Navigate, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
@@ -21,6 +23,10 @@ const queryClient = new QueryClient({
   },
 });
 
+useAppStore.subscribe((current,previous)=>{
+  if(current.user?.id!==previous.user?.id || current.user?.org_id!==previous.user?.org_id) queryClient.clear();
+});
+
 const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const accessToken = useAppStore((s) => s.accessToken);
   if (!accessToken) {
@@ -32,7 +38,7 @@ const ProtectedRoute: React.FC<{ children: React.ReactNode }> = ({ children }) =
 export function AppRoutes() {
   return (
     <Routes>
-      <Route path="/login" element={<LoginPage />} />
+      <Route path="/login" element={auth?<SecureLogin/>:<LoginPage />} />
       <Route
         path="/"
         element={

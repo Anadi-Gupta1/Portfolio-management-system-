@@ -100,3 +100,13 @@ func (s *Service) List(orgID string) []Notification {
 	}
 	return out
 }
+
+func (s *Service) ForUser(org, user string) []Notification {
+	out := []Notification{}
+	for _, item := range s.List(org) {
+		if item.UserID == user {
+			out = append(out, item)
+		}
+	}
+	return out
+}

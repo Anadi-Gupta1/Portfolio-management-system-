@@ -1,7 +1,9 @@
 package websocket
 
 import (
+	"context"
 	"encoding/json"
+	"github.com/trading-platform/backend/internal/database"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -12,7 +14,6 @@ import (
 	"github.com/gorilla/websocket"
 	"github.com/trading-platform/backend/internal/config"
 	"github.com/trading-platform/backend/internal/middleware"
-	"github.com/trading-platform/backend/internal/response"
 )
 
 type Event struct {
@@ -30,9 +31,11 @@ type clientConn struct {
 	role     string
 	clientID string
 	send     chan []byte
+	valid    func() bool
 }
 
 type Hub struct {
+	DB       *database.DB
 	cfg      *config.Config
 	logger   *slog.Logger
 	upgrader websocket.Upgrader
@@ -93,7 +96,7 @@ func (h *Hub) Broadcast(orgID, clientID, eventType string, payload any) {
 		if c.orgID != orgID {
 			continue
 		}
-		if c.role == "client" && clientID != "" && c.clientID != clientID {
+		if c.role == "client" && (clientID == "" || c.clientID != clientID) {
 			continue
 		}
 		// Non-blocking send for backpressure safety
@@ -106,24 +109,30 @@ func (h *Hub) Broadcast(orgID, clientID, eventType string, payload any) {
 }
 
 func (h *Hub) HandleWS(c *gin.Context) {
-	token := c.Query("token")
-	if token == "" {
-		response.Error(c, http.StatusUnauthorized, "UNAUTHORIZED", "WebSocket token required")
-		return
-	}
-	claims, err := middleware.VerifyToken(h.cfg, token)
-	if err != nil {
-		response.Error(c, http.StatusUnauthorized, "INVALID_TOKEN", "Invalid WebSocket token")
-		return
-	}
-
 	conn, err := h.upgrader.Upgrade(c.Writer, c.Request, nil)
 	if err != nil {
 		return
 	}
-
+	conn.SetReadLimit(16384)
+	conn.SetReadDeadline(time.Now().Add(8 * time.Second))
+	var hello struct{ Token, Organization string }
+	if conn.ReadJSON(&hello) != nil {
+		conn.Close()
+		return
+	}
+	claims, err := middleware.Session(c.Request.Context(), h.cfg, h.DB, hello.Token, hello.Organization)
+	if err != nil {
+		conn.Close()
+		return
+	}
 	cc := &clientConn{
-		conn:     conn,
+		conn: conn,
+		valid: func() bool {
+			ctx, cancel := context.WithTimeout(context.Background(), 6*time.Second)
+			defer cancel()
+			active, err := middleware.Session(ctx, h.cfg, h.DB, hello.Token, claims.OrgID)
+			return err == nil && active.Role == claims.Role && active.ClientID == claims.ClientID
+		},
 		orgID:    claims.OrgID,
 		role:     claims.Role,
 		clientID: claims.ClientID,
@@ -157,6 +166,9 @@ func (h *Hub) writePump(cc *clientConn) {
 				return
 			}
 		case <-ticker.C:
+			if !cc.valid() {
+				return
+			}
 			_ = cc.conn.SetWriteDeadline(time.Now().Add(10 * time.Second))
 			if err := cc.conn.WriteMessage(websocket.PingMessage, nil); err != nil {
 				return

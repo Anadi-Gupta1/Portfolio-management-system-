@@ -186,7 +186,7 @@ export const ClientsPage: React.FC = () => {
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       addToast({
         title: 'API Credentials Authenticated & Encrypted',
-        description: `Verified read/trade permissions and withdrawals disabled on ${connectTarget.exchange_code.toUpperCase()}.`,
+        description: `Check permissions and available funds before enabling replication on ${connectTarget.exchange_code.toUpperCase()}.`,
         variant: 'success',
       });
     } catch (err) {
@@ -279,7 +279,7 @@ export const ClientsPage: React.FC = () => {
                     <Button size="sm" variant="outline" onClick={() => setSelectedAccount(a)}>
                       <Eye className="h-3.5 w-3.5" /> View
                     </Button>
-                    {user?.role !== 'client' && (
+                    {(user?.role === 'client' || isDemoToken) && (
                       <Button size="sm" variant="secondary" onClick={() => { setConnectError(null); setConnectTarget(a); }}>
                         <KeyRound className="h-3.5 w-3.5" /> Connect API
                       </Button>

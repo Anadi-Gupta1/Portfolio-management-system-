@@ -24,39 +24,39 @@ import (
 type SizingMode string
 
 const (
-	SizingFixed        SizingMode = "FIXED_QUANTITY"
-	SizingMultiplier   SizingMode = "MASTER_MULTIPLIER"
-	SizingAllocation   SizingMode = "ALLOCATION_PERCENTAGE"
+	SizingFixed      SizingMode = "FIXED_QUANTITY"
+	SizingMultiplier SizingMode = "MASTER_MULTIPLIER"
+	SizingAllocation SizingMode = "ALLOCATION_PERCENTAGE"
 )
 
 type ClientAccount struct {
-	ID                     string          `json:"id"`
-	OrganizationID         string          `json:"organization_id"`
-	ClientID               string          `json:"client_id"`
-	ClientName             string          `json:"client_name"`
-	ExchangeCode           string          `json:"exchange_code"`
-	AccountLabel           string          `json:"account_label"`
-	AccountStatus          string          `json:"account_status"`
-	ConnectionStatus       string          `json:"connection_status"`
-	APIKeyMasked           string          `json:"api_key_masked"`
-	PermissionStatus       string          `json:"permission_status"`
-	WithdrawalDisabled     bool            `json:"withdrawal_disabled"`
-	AutomatedTrading       bool            `json:"automated_trading_enabled"`
-	CopyBuy                bool            `json:"copy_master_buy"`
-	CopySell               bool            `json:"copy_master_sell"`
-	CopyExit               bool            `json:"copy_master_exit"`
-	AllowSpot              bool            `json:"allow_spot_trading"`
-	AllowDerivatives       bool            `json:"allow_derivatives_trading"`
-	SizingMode             SizingMode      `json:"sizing_mode"`
-	FixedQuantity          decimal.Decimal `json:"fixed_quantity"`
-	MasterMultiplier       decimal.Decimal `json:"master_multiplier"`
-	AllocationPct          decimal.Decimal `json:"allocation_percentage"`
-	AvailableBalance       decimal.Decimal `json:"available_balance"`
-	OpenExposure           decimal.Decimal `json:"open_exposure"`
-	DailyRealizedPnL       decimal.Decimal `json:"daily_realized_pnl"`
-	TradesToday            int             `json:"trades_today"`
-	RiskLimits             risk.RiskLimits `json:"risk_limits"`
-	LastSyncAt             time.Time       `json:"last_sync_at"`
+	ID                 string          `json:"id"`
+	OrganizationID     string          `json:"organization_id"`
+	ClientID           string          `json:"client_id"`
+	ClientName         string          `json:"client_name"`
+	ExchangeCode       string          `json:"exchange_code"`
+	AccountLabel       string          `json:"account_label"`
+	AccountStatus      string          `json:"account_status"`
+	ConnectionStatus   string          `json:"connection_status"`
+	APIKeyMasked       string          `json:"api_key_masked"`
+	PermissionStatus   string          `json:"permission_status"`
+	WithdrawalDisabled bool            `json:"withdrawal_disabled"`
+	AutomatedTrading   bool            `json:"automated_trading_enabled"`
+	CopyBuy            bool            `json:"copy_master_buy"`
+	CopySell           bool            `json:"copy_master_sell"`
+	CopyExit           bool            `json:"copy_master_exit"`
+	AllowSpot          bool            `json:"allow_spot_trading"`
+	AllowDerivatives   bool            `json:"allow_derivatives_trading"`
+	SizingMode         SizingMode      `json:"sizing_mode"`
+	FixedQuantity      decimal.Decimal `json:"fixed_quantity"`
+	MasterMultiplier   decimal.Decimal `json:"master_multiplier"`
+	AllocationPct      decimal.Decimal `json:"allocation_percentage"`
+	AvailableBalance   decimal.Decimal `json:"available_balance"`
+	OpenExposure       decimal.Decimal `json:"open_exposure"`
+	DailyRealizedPnL   decimal.Decimal `json:"daily_realized_pnl"`
+	TradesToday        int             `json:"trades_today"`
+	RiskLimits         risk.RiskLimits `json:"risk_limits"`
+	LastSyncAt         time.Time       `json:"last_sync_at"`
 }
 
 type ManagedPosition struct {
@@ -94,23 +94,23 @@ type MasterCommandRequest struct {
 }
 
 type AccountPreview struct {
-	AccountID       string          `json:"account_id"`
-	ClientName      string          `json:"client_name"`
-	ExchangeCode    string          `json:"exchange_code"`
-	Eligible        bool            `json:"eligible"`
-	FinalQuantity   decimal.Decimal `json:"final_quantity"`
+	AccountID        string          `json:"account_id"`
+	ClientName       string          `json:"client_name"`
+	ExchangeCode     string          `json:"exchange_code"`
+	Eligible         bool            `json:"eligible"`
+	FinalQuantity    decimal.Decimal `json:"final_quantity"`
 	AvailableBalance decimal.Decimal `json:"available_balance"`
-	FailedChecks    []string        `json:"failed_checks,omitempty"`
+	FailedChecks     []string        `json:"failed_checks,omitempty"`
 }
 
 type MasterCommandResponse struct {
-	MasterTradeID   string               `json:"master_trade_id"`
-	Status          string               `json:"status"`
-	TradingMode     config.TradingMode   `json:"trading_mode"`
-	EligibleCount   int                  `json:"eligible_count"`
-	IneligibleCount int                  `json:"ineligible_count"`
+	MasterTradeID   string                `json:"master_trade_id"`
+	Status          string                `json:"status"`
+	TradingMode     config.TradingMode    `json:"trading_mode"`
+	EligibleCount   int                   `json:"eligible_count"`
+	IneligibleCount int                   `json:"ineligible_count"`
 	Jobs            []execution.JobResult `json:"jobs"`
-	CreatedAt       time.Time            `json:"created_at"`
+	CreatedAt       time.Time             `json:"created_at"`
 }
 
 type AuditLogEntry struct {
@@ -1459,31 +1459,16 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 			continue
 		}
 
-		creds := exchanges.Credentials{}
-		if s.repo != nil && s.repo.IsAvailable() {
-			dec, credExch, credErr := s.repo.LoadDecryptedCredentials(ctx, orgID, userID, role, acct.ID)
-			if credErr != nil || credExch != "shark" {
-				cmdResp.IneligibleCount++
-				continue
-			}
-			creds = exchanges.Credentials{
-				APIKey:     dec.APIKey,
-				APISecret:  dec.APISecret,
-				Passphrase: dec.Passphrase,
-			}
-		} else if s.cfg.TradingMode != config.ModeLive {
-			creds = exchanges.Credentials{APIKey: acct.APIKeyMasked, APISecret: "demo-secret"}
-		} else {
+		// The durable worker resolves credentials only after claiming a job.
+		if s.cfg.TradingMode == config.ModeLive && (s.repo == nil || !s.repo.IsAvailable()) {
 			cmdResp.IneligibleCount++
 			continue
 		}
-
 		cmdResp.EligibleCount++
 		orderSide := req.Side
-		reduceOnly := req.ReduceOnly
+
 		if req.Side == "EXIT" {
 			orderSide = "SELL"
-			reduceOnly = true
 		}
 
 		jobID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("job:"+orgID+":"+req.IdempotencyKey+":"+acct.ID)).String()
@@ -1794,6 +1779,15 @@ func (s *Service) ToggleAutomatedTrading(orgID, userID, role, clientID, accountI
 	}
 	if role == "client" && acct.ClientID != clientID {
 		return nil, fmt.Errorf("forbidden")
+	}
+	if s.repo != nil && s.repo.IsAvailable() {
+		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+		defer cancel()
+		active, err := s.repo.Participation(ctx, orgID, userID, role, accountID, enabled)
+		if err != nil {
+			return nil, fmt.Errorf("could not save participation")
+		}
+		enabled = active
 	}
 	acct.AutomatedTrading = enabled
 	s.auditLogs = append([]AuditLogEntry{{

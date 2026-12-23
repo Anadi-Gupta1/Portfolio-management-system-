@@ -33,17 +33,18 @@ type Config struct {
 	DBMaxConns  int32
 	DBMinConns  int32
 
+	AuthURL, AuthKey    string
 	SupabaseJWTSecret   string
 	SupabaseJWTIssuer   string
 	SupabaseJWTAudience string
 
-	EncryptionKeyProvider   string
-	CredentialMasterKeyB64  string
+	EncryptionKeyProvider  string
+	CredentialMasterKeyB64 string
 
-	WorkerPoolSize          int
-	MaxConcurrencyPerExch   int
-	ExecutionTimeout        time.Duration
-	ReconciliationInterval  time.Duration
+	WorkerPoolSize         int
+	MaxConcurrencyPerExch  int
+	ExecutionTimeout       time.Duration
+	ReconciliationInterval time.Duration
 
 	SharkBaseURL   string
 	SharkWSURL     string
@@ -68,19 +69,20 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		AppEnv:                 getEnv("APP_ENV", "development"),
-		Port:                   getEnv("APP_PORT", "8080"),
-		LogLevel:               getEnv("LOG_LEVEL", "info"),
-		TradingMode:            mode,
-		LiveTradingEnabled:     liveEnabled,
-		DefaultReportTimezone:  getEnv("DEFAULT_REPORT_TIMEZONE", "Asia/Kolkata"),
-		CORSAllowedOrigins:     strings.Split(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:5173"), ","),
-		RateLimitRPS:           getEnvFloat("RATE_LIMIT_RPS", 30),
-		RateLimitBurst:         getEnvInt("RATE_LIMIT_BURST", 60),
-		RequestTimeout:         time.Duration(getEnvInt("REQUEST_TIMEOUT_SECONDS", 15)) * time.Second,
-		DatabaseURL:            getEnv("DATABASE_URL", ""),
-		DBMaxConns:             int32(getEnvInt("DB_MAX_CONNS", 25)),
-		DBMinConns:             int32(getEnvInt("DB_MIN_CONNS", 5)),
+		AppEnv:                getEnv("APP_ENV", "development"),
+		Port:                  getEnv("APP_PORT", "8080"),
+		LogLevel:              getEnv("LOG_LEVEL", "info"),
+		TradingMode:           mode,
+		LiveTradingEnabled:    liveEnabled,
+		DefaultReportTimezone: getEnv("DEFAULT_REPORT_TIMEZONE", "Asia/Kolkata"),
+		CORSAllowedOrigins:    strings.Split(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:5173"), ","),
+		RateLimitRPS:          getEnvFloat("RATE_LIMIT_RPS", 30),
+		RateLimitBurst:        getEnvInt("RATE_LIMIT_BURST", 60),
+		RequestTimeout:        time.Duration(getEnvInt("REQUEST_TIMEOUT_SECONDS", 15)) * time.Second,
+		DatabaseURL:           getEnv("DATABASE_URL", ""),
+		DBMaxConns:            int32(getEnvInt("DB_MAX_CONNS", 25)),
+		DBMinConns:            int32(getEnvInt("DB_MIN_CONNS", 5)),
+		AuthURL:               os.Getenv("SUPABASE_URL"), AuthKey: os.Getenv("SUPABASE_PUBLISHABLE_KEY"),
 		SupabaseJWTSecret:      getEnv("SUPABASE_JWT_SECRET", ""),
 		SupabaseJWTIssuer:      getEnv("SUPABASE_JWT_ISSUER", ""),
 		SupabaseJWTAudience:    getEnv("SUPABASE_JWT_AUDIENCE", "authenticated"),

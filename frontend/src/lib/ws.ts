@@ -21,7 +21,8 @@ export function useTradingWebSocket() {
     const connect = () => {
       if (stopped) return;
       try {
-        ws = new WebSocket(`${WS_URL}?token=${encodeURIComponent(token)}`);
+        ws = new WebSocket(WS_URL);
+        ws.onopen = () => ws?.send(JSON.stringify({token,organization:useAppStore.getState().user?.org_id}));
         ws.onmessage = (evt) => {
           try {
             const msg = JSON.parse(evt.data);

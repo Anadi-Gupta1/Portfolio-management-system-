@@ -47,6 +47,7 @@ func NewRouter(
 	healthH := health.NewHandler(cfg, db)
 	r.GET("/health/live", healthH.Live)
 	r.GET("/health/ready", healthH.Ready)
+	hub.DB = db
 	r.GET("/ws", hub.HandleWS)
 
 	v1 := r.Group("/api/v1")
@@ -57,7 +58,7 @@ func NewRouter(
 		// Auth endpoint: strictly disabled in production and LIVE mode (Supabase Auth issues/verifies JWTs).
 		// Only available in local DEMO mode for non-privileged demo sessions; never accepts platform_admin.
 		v1.POST("/auth/login", func(c *gin.Context) {
-			if cfg.AppEnv == "production" || cfg.TradingMode == config.ModeLive {
+			if !middleware.LocalDemo(cfg) {
 				response.Error(c, http.StatusForbidden, "AUTH_DISABLED", "Local login is disabled in production/LIVE; authenticate via Supabase Auth")
 				return
 			}
@@ -115,7 +116,7 @@ func NewRouter(
 		})
 
 		protected := v1.Group("")
-		protected.Use(middleware.Auth(cfg))
+		protected.Use(middleware.Auth(cfg, db))
 		{
 			protected.GET("/auth/me", func(c *gin.Context) {
 				response.OK(c, "Session active", gin.H{
@@ -195,7 +196,21 @@ func NewRouter(
 				response.Created(c, "Client account created — awaiting API credential validation", acct)
 			})
 
-			protected.POST("/accounts/:id/connect", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+			protected.POST("/accounts/:id/connect", func(c *gin.Context) {
+				if !middleware.LocalDemo(cfg) {
+					owned := false
+					if c.GetString(middleware.ContextRoleKey) == "client" {
+						for _, a := range tradingSvc.ListAccounts(c.GetString(middleware.ContextOrgIDKey), "client", c.GetString(middleware.ContextClientIDKey)) {
+							if a.ID == c.Param("id") {
+								owned = true
+							}
+						}
+					}
+					if !owned {
+						response.Error(c, 403, "OWNER_REQUIRED", "Client owner required")
+						return
+					}
+				}
 				var req trading.ConnectAPIRequest
 				if err := c.ShouldBindJSON(&req); err != nil {
 					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Exchange code, API key, and API secret are required")
@@ -398,6 +413,10 @@ func NewRouter(
 			})
 
 			protected.POST("/accounts/:id/verify-permissions", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+				if !middleware.LocalDemo(cfg) {
+					response.Error(c, 403, "EVIDENCE_REQUIRED", "Exchange verification required")
+					return
+				}
 				var req struct {
 					PermissionStatus   string `json:"permission_status" binding:"required"`
 					WithdrawalDisabled bool   `json:"withdrawal_disabled"`
@@ -460,11 +479,19 @@ func NewRouter(
 			})
 
 			protected.GET("/analytics/latency", func(c *gin.Context) {
+				if c.GetString(middleware.ContextRoleKey) == "client" {
+					response.OK(c, "Personal timing available on executions", []any{})
+					return
+				}
 				recs := tradingSvc.ListLatency(c.GetString(middleware.ContextOrgIDKey))
 				response.OK(c, "Latency metrics retrieved", recs)
 			})
 
 			protected.GET("/notifications", func(c *gin.Context) {
+				if c.GetString(middleware.ContextRoleKey) == "client" {
+					response.OK(c, "Personal notifications", notifSvc.ForUser(c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey)))
+					return
+				}
 				items := notifSvc.List(c.GetString(middleware.ContextOrgIDKey))
 				response.OK(c, "Notifications retrieved", items)
 			})

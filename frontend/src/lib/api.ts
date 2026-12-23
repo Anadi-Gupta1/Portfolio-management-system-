@@ -34,7 +34,9 @@ export async function apiRequest<T>(
   if (!headers.has('Content-Type') && init.body) {
     headers.set('Content-Type', 'application/json');
   }
-  if (token) {
+  const user=useAppStore.getState().user;
+  if(user && !headers.has('X-Organization')) headers.set('X-Organization',user.org_id);
+  if (token && !headers.has('Authorization')) {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
@@ -45,6 +47,7 @@ export async function apiRequest<T>(
       signal: controller.signal,
     });
     const json = (await res.json()) as APIEnvelope<T>;
+    if(res.status===401 && token && token===useAppStore.getState().accessToken) useAppStore.getState().logout();
     if (!res.ok || !json.success) {
       throw new APIError(
         json.message || `HTTP ${res.status}`,

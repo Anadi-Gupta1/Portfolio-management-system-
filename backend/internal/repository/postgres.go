@@ -61,41 +61,41 @@ type CreatedAccountRecord struct {
 }
 
 type HydratedClientAccount struct {
-	ID                     string
-	OrganizationID         string
-	ClientID               string
-	ClientName             string
-	ExchangeCode           string
-	AccountLabel           string
-	AccountStatus          string
-	ConnectionStatus       string
-	APIKeyMasked           string
-	PermissionStatus       string
-	WithdrawalDisabled     bool
-	AutomatedTrading       bool
-	CopyBuy                bool
-	CopySell               bool
-	CopyExit               bool
-	AllowSpot              bool
-	AllowDerivatives       bool
-	SizingMode             string
-	FixedQuantity          decimal.Decimal
-	MasterMultiplier       decimal.Decimal
-	AllocationPct          decimal.Decimal
-	AvailableBalance       decimal.Decimal
-	MaxQtyPerTrade         decimal.Decimal
-	MaxOrderValueUSDT      decimal.Decimal
-	MaxOpenExposureUSDT    decimal.Decimal
-	MaxDailyLossUSDT       decimal.Decimal
-	MaxOpenPositions       int
-	MaxTradesPerDay        int
-	MaxPriceDeviationPct   decimal.Decimal
-	MaxLeverage            int
-	AllowedSymbols         []string
-	AllowedExchanges       []string
-	AllowedMarketTypes     []string
-	RiskProtectionEnabled  bool
-	LastSyncAt             time.Time
+	ID                    string
+	OrganizationID        string
+	ClientID              string
+	ClientName            string
+	ExchangeCode          string
+	AccountLabel          string
+	AccountStatus         string
+	ConnectionStatus      string
+	APIKeyMasked          string
+	PermissionStatus      string
+	WithdrawalDisabled    bool
+	AutomatedTrading      bool
+	CopyBuy               bool
+	CopySell              bool
+	CopyExit              bool
+	AllowSpot             bool
+	AllowDerivatives      bool
+	SizingMode            string
+	FixedQuantity         decimal.Decimal
+	MasterMultiplier      decimal.Decimal
+	AllocationPct         decimal.Decimal
+	AvailableBalance      decimal.Decimal
+	MaxQtyPerTrade        decimal.Decimal
+	MaxOrderValueUSDT     decimal.Decimal
+	MaxOpenExposureUSDT   decimal.Decimal
+	MaxDailyLossUSDT      decimal.Decimal
+	MaxOpenPositions      int
+	MaxTradesPerDay       int
+	MaxPriceDeviationPct  decimal.Decimal
+	MaxLeverage           int
+	AllowedSymbols        []string
+	AllowedExchanges      []string
+	AllowedMarketTypes    []string
+	RiskProtectionEnabled bool
+	LastSyncAt            time.Time
 }
 
 type ActiveMasterBootstrap struct {
@@ -126,8 +126,9 @@ func (r *PostgresRepository) CreateClientWithAccount(ctx context.Context, in Cre
 
 		clientID := uuid.NewString()
 		_, err := tx.Exec(ctx,
-			`INSERT INTO clients (id, organization_id, client_code, display_name, email, phone_e164, status)
-			 VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), 'ACTIVE')`,
+			`INSERT INTO clients (id, organization_id, client_code, display_name, email, phone_e164, status,user_id)
+			 VALUES ($1, $2, $3, $4, $5, NULLIF($6, ''), 'ACTIVE',(SELECT p.id FROM profiles p JOIN organization_members m ON m.user_id=p.id
+ JOIN roles r ON r.id=m.role_id WHERE m.organization_id=$2 AND m.is_active AND p.is_active AND r.name='client' AND lower(p.email)=lower($5)))`,
 			clientID, in.OrgID, in.ClientCode, in.DisplayName, in.Email, in.PhoneE164,
 		)
 		if err != nil {
@@ -1291,6 +1292,22 @@ func (r *PostgresRepository) GetOrganizationEmergencyStop(ctx context.Context, o
 	var active bool
 	err := r.db.WithTenantTx(ctx, actorUserID, orgID, actorRole, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `SELECT global_emergency_stop FROM organizations WHERE id = $1`, orgID).Scan(&active)
+	})
+	return active, err
+}
+
+func (r *PostgresRepository) Participation(ctx context.Context, org, user, role, id string, enabled bool) (bool, error) {
+	var active bool
+	err := r.db.WithTenantTx(ctx, user, org, role, func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `UPDATE account_permissions p SET
+ operator_paused=case when $3='client' then operator_paused else not $4 end,
+ automated_trading_enabled=case when $3='client' then $4 else automated_trading_enabled end,
+ client_consent_granted_at=case when $3='client' and $4 then now() else client_consent_granted_at end,
+ client_consent_revoked_at=case when $3<>'client' then client_consent_revoked_at when $4 then null else now() end,
+ updated_by=$5 FROM client_accounts a JOIN clients c ON c.id=a.client_id AND c.organization_id=a.organization_id
+ WHERE p.client_account_id=a.id AND a.id=$1 AND a.organization_id=$2
+ AND (($3='client' AND c.user_id=$5) OR ($3 IN ('master_trader','platform_admin') AND app_is_org_operator(a.organization_id)))
+ RETURNING automated_trading_enabled AND NOT operator_paused AND client_consent_granted_at IS NOT NULL AND client_consent_revoked_at IS NULL`, id, org, role, enabled, user).Scan(&active)
 	})
 	return active, err
 }
