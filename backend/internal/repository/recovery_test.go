@@ -70,7 +70,7 @@ func TestDurableRecovery(t *testing.T) {
 	account, err := repo.CreateClientWithAccount(ctx, CreateClientInput{OrgID: org, ActorUserID: master, ActorRole: "master_trader", ClientCode: "fixture", DisplayName: "test", Email: client + "@example.invalid", ExchangeCode: "shark", SizingMode: "MASTER_MULTIPLIER", MasterMultiplier: one, MaxQtyPerTrade: one, MaxOrderValue: decimal.NewFromInt(100), MaxLeverage: 1})
 	check(err)
 	id := account.AccountID
-	_, err = repo.SaveEncryptedCredentials(ctx, org, client, "client", id, "shark", payload, "READ_TRADE", true, decimal.NewFromInt(100))
+	_, err = repo.SaveEncryptedCredentials(ctx, org, client, "client", id, "shark", payload, "READ_TRADE", true, decimal.NewFromInt(100), false)
 	check(err)
 	limits := Limits{Quantity: one, Value: decimal.NewFromInt(100), Loss: one, Leverage: 1, Buy: true, Spot: true}
 	check(repo.SetLimits(ctx, org, client, "client", id, limits))

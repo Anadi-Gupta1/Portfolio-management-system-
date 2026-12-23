@@ -197,7 +197,7 @@ func NewRouter(
 				response.Created(c, "Client account created — awaiting API credential validation", acct)
 			})
 
-			protected.POST("/accounts/:id/connect", func(c *gin.Context) {
+			connect := func(c *gin.Context) {
 				if !middleware.LocalDemo(cfg) {
 					owned := false
 					if c.GetString(middleware.ContextRoleKey) == "client" {
@@ -212,7 +212,11 @@ func NewRouter(
 						return
 					}
 				}
-				var req trading.ConnectAPIRequest
+				req := trading.ConnectAPIRequest{Rotate: c.FullPath() == "/api/v1/accounts/:id/rotate-credentials"}
+				if req.Rotate && middleware.LocalDemo(cfg) {
+					response.Error(c, 400, "DEMO", "Rotation requires a connected account")
+					return
+				}
 				if err := c.ShouldBindJSON(&req); err != nil {
 					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Exchange code, API key, and API secret are required")
 					return
@@ -230,8 +234,16 @@ func NewRouter(
 					return
 				}
 				response.OK(c, "Exchange credentials validated, encrypted, and connected", acct)
+			}
+			protected.POST("/accounts/:id/connect", connect)
+			protected.POST("/accounts/:id/rotate-credentials", middleware.RequireRole("client"), connect)
+			protected.POST("/accounts/:id/sync", func(c *gin.Context) {
+				if !tradingSvc.SyncAccountNow(c.Request.Context(), c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey), c.GetString(middleware.ContextClientIDKey), c.Param("id")) {
+					response.Error(c, 409, "SYNC_UNAVAILABLE", "Refresh unavailable. Check account access, connection and sync status.")
+					return
+				}
+				response.OK(c, "Account refreshed", gin.H{"updated": true})
 			})
-
 			protected.POST("/accounts/:id/revoke", func(c *gin.Context) {
 				if err := tradingSvc.RevokeClientAPI(
 					c.Request.Context(),

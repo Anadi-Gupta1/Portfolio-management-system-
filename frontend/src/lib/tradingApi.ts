@@ -9,6 +9,7 @@ export interface ClientAccount {
   account_label: string;
   account_status: string;
   connection_status: string;
+  sync_state?: string;
   api_key_masked: string;
   permission_status: string;
   withdrawal_disabled: boolean;
@@ -206,11 +207,13 @@ export const tradingApi = {
       method: 'POST',
       body: JSON.stringify(payload),
     }),
+  syncAccount: (id: string) => apiRequest<{updated:boolean}>(`/accounts/${id}/sync`, {method:'POST'}),
   connectAccountAPI: (
     accountId: string,
     payload: { exchange_code: string; api_key: string; api_secret: string; passphrase?: string },
+    rotate = false,
   ) =>
-    apiRequest<ClientAccount>(`/accounts/${accountId}/connect`, {
+    apiRequest<ClientAccount>(`/accounts/${accountId}/${rotate ? 'rotate-credentials' : 'connect'}`, {
       method: 'POST',
       body: JSON.stringify(payload),
     }),

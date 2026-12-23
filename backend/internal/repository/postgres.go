@@ -303,6 +303,7 @@ func (r *PostgresRepository) SaveEncryptedCredentials(
 	permissionStatus string,
 	withdrawalDisabled bool,
 	availableBalance decimal.Decimal,
+	rotateOnly bool,
 ) (maskedKey string, err error) {
 	if !r.IsAvailable() || r.encryptor == nil {
 		return "", fmt.Errorf("repository or encryptor unavailable")
@@ -320,6 +321,12 @@ func (r *PostgresRepository) SaveEncryptedCredentials(
 		if err := tx.QueryRow(ctx, `SELECT a.id FROM client_accounts a JOIN clients c ON c.id=a.client_id AND c.organization_id=a.organization_id
  WHERE a.id=$1 AND a.organization_id=$2 AND a.exchange_id=$3 AND c.user_id=$4 AND c.status='ACTIVE' FOR UPDATE OF a`, accountID, orgID, exchangeID, actorUserID).Scan(&locked); err != nil {
 			return err
+		}
+		if rotateOnly {
+			var active string
+			if err := tx.QueryRow(ctx, `SELECT client_account_id FROM encrypted_exchange_credentials WHERE organization_id=$1 AND client_account_id=$2 AND is_active FOR UPDATE`, orgID, accountID).Scan(&active); err != nil {
+				return err
+			}
 		}
 		var nextVer int
 		if err := tx.QueryRow(ctx,

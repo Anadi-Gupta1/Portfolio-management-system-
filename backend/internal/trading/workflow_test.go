@@ -82,6 +82,21 @@ func TestExchangeWorkflow(t *testing.T) {
 		check(err)
 		_, err = svc.ConnectClientAPI(ctx, org, user, "client", a.ID, ConnectAPIRequest{ExchangeCode: "shark", APIKey: name, APISecret: "fixture"})
 		check(err)
+		if i == 2 {
+			if svc.SyncAccountNow(ctx, org, user, "client", "other", a.ID) {
+				t.Fatal("foreign refresh")
+			}
+			if !svc.SyncAccountNow(ctx, org, user, "client", a.ClientID, a.ID) {
+				t.Fatal("owner refresh")
+			}
+			_, err = svc.ConnectClientAPI(ctx, org, user, "client", a.ID, ConnectAPIRequest{ExchangeCode: "shark", APIKey: "replacement", APISecret: "fixture", Rotate: true})
+			check(err)
+			key, _, err := repo.LoadDecryptedCredentials(ctx, org, master, "master_trader", a.ID)
+			check(err)
+			if key.Revision != 2 || key.APIKey != "replacement" {
+				t.Fatal("rotation")
+			}
+		}
 		if i < 2 {
 			_, err = svc.ToggleAutomatedTrading(org, user, "client", a.ClientID, a.ID, true)
 			check(err)

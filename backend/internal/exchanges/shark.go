@@ -489,7 +489,7 @@ func parseOrder(raw []byte, local string) (*OrderResponse, error) {
 	if json.Unmarshal(raw, &v) != nil {
 		return nil, ErrTimeoutUnknown
 	}
-	if v.ID == "" {
+	if v.LegacyID != "" {
 		v.ID = v.LegacyID
 	}
 	if v.Filled.IsZero() {
@@ -514,11 +514,7 @@ func (s *SharkAdapter) GetOrderStatus(ctx context.Context, creds Credentials, sy
 	if err != nil || status != 200 {
 		return nil, ErrTimeoutUnknown
 	}
-	resp, err := parseOrder(raw, clientOrderID)
-	if err != nil || resp.ExchangeOrderID != exchangeOrderID {
-		return nil, ErrTimeoutUnknown
-	}
-	return resp, nil
+	return matchSharkOrder(raw, symbol, exchangeOrderID, clientOrderID)
 }
 
 func (s *SharkAdapter) GetOpenOrders(ctx context.Context, creds Credentials, symbol string) ([]OrderResponse, error) {

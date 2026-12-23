@@ -38,8 +38,23 @@ export const ClientsPage: React.FC = () => {
 
   const [creds, setCreds] = useState({ api_key: '', api_secret: '', passphrase: '' });
 
+  const [refreshing, setRefreshing] = useState('');
+  const refresh = async (id: string) => {
+    setRefreshing(id);
+    try {
+      await tradingApi.syncAccount(id);
+      addToast({title:'Account refreshed',variant:'default'});
+    } catch {
+      addToast({title:'Refresh unavailable',description:'Check the exchange connection and try again.',variant:'error'});
+    } finally {
+      await queryClient.invalidateQueries({queryKey:['accounts']});
+      setRefreshing('');
+    }
+  };
+  const rotating = !!connectTarget?.api_key_masked && connectTarget.connection_status !== 'REVOKED' && !isDemoToken;
   const { data: fetchedAccounts = [] } = useQuery({
     queryKey: ['accounts'],
+    refetchInterval: isDemoToken ? false : 30000,
     queryFn: () => (isDemoToken ? Promise.resolve(demoAccounts) : tradingApi.getAccounts()),
   });
 
@@ -179,7 +194,7 @@ export const ClientsPage: React.FC = () => {
         api_key: creds.api_key,
         api_secret: creds.api_secret,
         passphrase: creds.passphrase || undefined,
-      });
+      }, rotating);
       setCreds({ api_key: '', api_secret: '', passphrase: '' });
       setConnectTarget(null);
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
@@ -261,6 +276,7 @@ export const ClientsPage: React.FC = () => {
                     <Badge variant={a.connection_status === 'CONNECTED' ? 'success' : 'destructive'}>
                       {a.connection_status}
                     </Badge><div className="mt-1 text-[11px] text-muted-foreground">{a.permission_status}</div>
+                    {a.sync_state && <div className="mt-1 text-[11px]">{a.sync_state.replaceAll('_',' ')} · {Date.parse(a.last_sync_at)>0 ? new Date(a.last_sync_at).toLocaleTimeString() : 'Never synced'}</div>}
                   </td>
                   <td className="py-3 pr-4">
                     <Switch
@@ -279,9 +295,11 @@ export const ClientsPage: React.FC = () => {
                     <Button size="sm" variant="outline" onClick={() => setSelectedAccount(a)}>
                       <Eye className="h-3.5 w-3.5" /> View
                     </Button>
+                    {!isDemoToken && a.api_key_masked && a.connection_status !== 'REVOKED' &&
+                      <Button size="sm" variant="outline" disabled={!!refreshing || a.sync_state==='SYNCING'} onClick={()=>refresh(a.id)}>{refreshing===a.id ? 'Refreshing…' : 'Refresh'}</Button>}
                     {(user?.role === 'client' || isDemoToken) && (
                       <Button size="sm" variant="secondary" onClick={() => { setConnectError(null); setConnectTarget(a); }}>
-                        <KeyRound className="h-3.5 w-3.5" /> Connect API
+                        <KeyRound className="h-3.5 w-3.5" /> {!isDemoToken && a.api_key_masked && a.connection_status!=='REVOKED' ? 'Rotate key' : 'Connect API'}
                       </Button>
                     )}
                     <Button size="sm" variant="destructive" onClick={() => setRevokeTarget(a)}>
@@ -389,7 +407,7 @@ export const ClientsPage: React.FC = () => {
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
           <Card className="w-full max-w-md">
             <CardHeader>
-              <CardTitle>Connect {connectTarget.exchange_code.toUpperCase()} API — {connectTarget.client_name}</CardTitle>
+              <CardTitle>{rotating ? 'Rotate key for' : 'Connect'} {connectTarget.exchange_code.toUpperCase()} API — {connectTarget.client_name}</CardTitle>
             </CardHeader>
             <CardContent>
               <form onSubmit={handleConnectAPI} className="space-y-3 text-xs">
@@ -416,7 +434,7 @@ export const ClientsPage: React.FC = () => {
                   </div>
                 )}
                 <div className="flex justify-end gap-2 pt-2">
-                  <Button type="button" variant="outline" onClick={() => setConnectTarget(null)}>Cancel</Button>
+                  <Button type="button" variant="outline" onClick={() => {setCreds({api_key:'',api_secret:'',passphrase:''});setConnectTarget(null);}}>Cancel</Button>
                   <Button type="submit" disabled={connecting}>{connecting ? 'Validating...' : 'Validate & Encrypt'}</Button>
                 </div>
               </form>

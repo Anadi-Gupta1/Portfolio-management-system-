@@ -30,6 +30,7 @@ const (
 )
 
 type ClientAccount struct {
+	SyncState          string          `json:"sync_state,omitempty"`
 	ConsentGranted     bool            `json:"consent_granted"`
 	OperatorPaused     bool            `json:"operator_paused"`
 	BalanceAvailable   bool            `json:"balance_available"`
@@ -165,6 +166,8 @@ type MasterDetectedRecord struct {
 }
 
 type Service struct {
+	refreshing          sync.Map
+	refreshSlots        chan struct{}
 	wakeQueue           chan struct{}
 	slots               chan struct{}
 	mu                  sync.RWMutex
@@ -212,6 +215,7 @@ func NewService(
 		orgEmergencyStop:  make(map[string]bool),
 		masterStates:      make(map[string]MasterConnectionState),
 		masterCreds:       make(map[string]*exchanges.Credentials),
+		refreshSlots:      make(chan struct{}, 8),
 		masterOwners:      make(map[string]string),
 		masterEvents:      make([]MasterDetectedRecord, 0, 128),
 		masterPositions:   make(map[string]listener.MasterPositionSnapshot),
@@ -930,6 +934,7 @@ func (s *Service) CreateClient(ctx context.Context, orgID, actorUserID, actorRol
 }
 
 type ConnectAPIRequest struct {
+	Rotate       bool   `json:"-"`
 	ExchangeCode string `json:"exchange_code" binding:"required"`
 	APIKey       string `json:"api_key" binding:"required"`
 	APISecret    string `json:"api_secret" binding:"required"`
@@ -999,7 +1004,7 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 				APISecret:  req.APISecret,
 				Passphrase: req.Passphrase,
 			},
-			permStatus, withdrawalDisabled, usdtAvail,
+			permStatus, withdrawalDisabled, usdtAvail, req.Rotate,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to persist encrypted credentials: %w", err)
@@ -1027,11 +1032,12 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 	acct.BalanceAvailable = permStatus == "READ_TRADE" && withdrawalDisabled
 	acct.AvailableBalance = usdtAvail
 	acct.LastSyncAt = time.Now().UTC()
+	snapshot := *acct
 	s.mu.Unlock()
 
 	s.recordAudit(orgID, actorUserID, actorRole, "API_CONNECTED_AND_ENCRYPTED", "client_account", accountID,
 		fmt.Sprintf("exchange=%s masked=%s perm=%s wd_disabled=%v", acct.ExchangeCode, masked, permStatus, withdrawalDisabled))
-	return acct, nil
+	return &snapshot, nil
 }
 
 // VerifyClientPermissions records an explicit, auditable operator verification of a client's
@@ -1950,6 +1956,8 @@ func (s *Service) ListAccounts(orgID, role, clientID string) []*ClientAccount {
 			continue
 		}
 		copy := *a
+		_, busy := s.refreshing.Load(a.ID)
+		copy.SyncState = syncState(copy, busy, time.Now())
 		out = append(out, &copy)
 	}
 	return out
