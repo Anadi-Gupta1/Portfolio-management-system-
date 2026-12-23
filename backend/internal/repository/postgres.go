@@ -1109,7 +1109,7 @@ func (r *PostgresRepository) UpdateExecutionJobLifecycle(
 	orgID, actorUserID, jobID, status, exchangeOrderID string,
 	filledQty, avgFillPrice, remainingQty, feeAmount decimal.Decimal,
 	errCode, errMsg, reconciliationStatus string,
-	ackAt, completedAt *time.Time, lease *time.Time,
+	ackAt, completedAt *time.Time, lease *time.Time, dispatch *time.Time, asset string,
 ) error {
 	if !r.IsAvailable() || jobID == "" {
 		return nil
@@ -1128,7 +1128,7 @@ func (r *PostgresRepository) UpdateExecutionJobLifecycle(
 		}
 		tag, err := tx.Exec(ctx,
 			`UPDATE execution_jobs
-			 SET status = $2,
+			 SET status = $2, dispatch_at=coalesce(dispatch_at,$16), fee_asset=coalesce(nullif($17,''),fee_asset),
 			     exchange_order_id = COALESCE(NULLIF($3, ''), exchange_order_id),
 			     filled_quantity = CASE WHEN $2='RECONCILIATION_REQUIRED' THEN filled_quantity ELSE $4::numeric END,
 			     average_fill_price = CASE WHEN $2='RECONCILIATION_REQUIRED' THEN average_fill_price ELSE $5::numeric END,
@@ -1138,7 +1138,7 @@ func (r *PostgresRepository) UpdateExecutionJobLifecycle(
 			     error_message = NULLIF($9, ''),
 			     reconciliation_status = COALESCE(NULLIF($10, ''), reconciliation_status),
 			     acknowledged_at = COALESCE($11, acknowledged_at),
-			     filled_at = CASE WHEN $2 IN ('FILLED', 'PARTIALLY_FILLED') THEN COALESCE($12, NOW()) ELSE filled_at END,
+			     filled_at = CASE WHEN $2 IN ('FILLED', 'PARTIALLY_FILLED') THEN COALESCE(filled_at,$12, NOW()) ELSE filled_at END,
 			     completed_at = COALESCE($12, completed_at),
 			     next_retry_at = $13,
 			     locked_by = NULL,
@@ -1148,7 +1148,7 @@ func (r *PostgresRepository) UpdateExecutionJobLifecycle(
  AND (($15::timestamptz IS NULL AND lease_expires_at IS NULL) OR (lease_expires_at=$15 AND lease_expires_at>clock_timestamp())) AND ($4::numeric>=filled_quantity OR $2='RECONCILIATION_REQUIRED')`,
 			jobID, status, exchangeOrderID,
 			filledQty.String(), avgFillPrice.String(), remainingQty.String(), feeAmount.String(),
-			errCode, errMsg, reconciliationStatus, ackAt, completedAt, nextRetry, orgID, lease,
+			errCode, errMsg, reconciliationStatus, ackAt, completedAt, nextRetry, orgID, lease, dispatch, asset,
 		)
 		if err == nil && tag.RowsAffected() != 1 {
 			return fmt.Errorf("stale execution update")

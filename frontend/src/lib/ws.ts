@@ -28,6 +28,8 @@ export function useTradingWebSocket() {
             const msg = JSON.parse(evt.data);
             if (msg.type === 'EXECUTION_UPDATE' || msg.type === 'MASTER_TRADE_DISPATCHED') {
               queryClient.invalidateQueries({ queryKey: ['executions'] });
+              queryClient.invalidateQueries({ queryKey: ['confirmations'] });
+              queryClient.invalidateQueries({ queryKey: ['accounts'] });
               queryClient.invalidateQueries({ queryKey: ['positions'] });
               queryClient.invalidateQueries({ queryKey: ['dashboard'] });
               queryClient.invalidateQueries({ queryKey: ['master-events'] });

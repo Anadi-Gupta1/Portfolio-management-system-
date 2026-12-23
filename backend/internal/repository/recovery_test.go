@@ -121,10 +121,25 @@ func TestDurableRecovery(t *testing.T) {
 		t.Fatal("missing recovery")
 	}
 	complete := func(j ClaimedExecutionJob) error {
-		return repo.UpdateExecutionJobLifecycle(ctx, org, master, j.ID, "FILLED", "fixture", one, one, decimal.Zero, decimal.Zero, "", "", "", nil, nil, j.LeaseExpiresAt)
+		return repo.UpdateExecutionJobLifecycle(ctx, org, master, j.ID, "FILLED", "fixture", one, one, decimal.Zero, decimal.Zero, "", "", "", nil, nil, j.LeaseExpiresAt, nil, "USDT")
 	}
 	if complete(j) == nil {
 		t.Fatal("stale update")
 	}
 	check(complete(jobs[0]))
+	var count int
+	check(pool.QueryRow(ctx, "select count(*) from execution_confirmations where job_id=$1 and quantity=1 and signed_position=1", j.ID).Scan(&count))
+	if count != 1 {
+		t.Fatal("missing confirmation")
+	}
+	for _, test := range []struct {
+		clientID string
+		expected int
+	}{{account.ClientID, 1}, {uuid.NewString(), 0}} {
+		rows, err := Report(ctx, db, org, client, "client", test.clientID, "PAPER", time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+		check(err)
+		if len(rows) != test.expected {
+			t.Fatal("report scope", len(rows))
+		}
+	}
 }

@@ -365,7 +365,7 @@ func (s *Service) RestoreFromDatabase(ctx context.Context) error {
 		}
 		if valErr != nil {
 			st.ConnectionStatus = "ERROR"
-			st.LastError = valErr.Error()
+			st.LastError = "Master validation failed"
 			s.mu.Lock()
 			s.masterStates[m.OrganizationID] = st
 			s.masterOwners[m.OrganizationID] = m.MasterUserID
@@ -417,6 +417,9 @@ type ConnectMasterRequest struct {
 // official SharkExchange read-only API, encrypts & persists them separately from client
 // credentials, and starts the private Socket.IO + REST Master Trade Listener.
 func (s *Service) ConnectMasterExchange(ctx context.Context, orgID, userID, role string, req ConnectMasterRequest) (*MasterConnectionState, error) {
+	if s.cfg.TradingMode == config.ModeDemo {
+		return nil, fmt.Errorf("demo does not connect exchange accounts")
+	}
 	if orgID == "" || userID == "" {
 		return nil, fmt.Errorf("authenticated organization and user context required")
 	}
@@ -428,10 +431,10 @@ func (s *Service) ConnectMasterExchange(ctx context.Context, orgID, userID, role
 		st.OrganizationID = orgID
 		st.ExchangeCode = "shark"
 		st.ConnectionStatus = "ERROR"
-		st.LastError = err.Error()
+		st.LastError = "Master validation failed"
 		s.masterStates[orgID] = st
 		s.mu.Unlock()
-		s.recordAudit(orgID, userID, role, "MASTER_API_VALIDATION_FAILED", "master_exchange_connection", orgID, err.Error())
+		s.recordAudit(orgID, userID, role, "MASTER_API_VALIDATION_FAILED", "master_exchange_connection", orgID, "Master validation failed")
 		return nil, fmt.Errorf("SharkExchange Master API authentication failed: %w", err)
 	}
 
@@ -512,7 +515,7 @@ func (s *Service) TestMasterConnection(ctx context.Context, orgID, userID, role 
 	st.OrganizationID = orgID
 	if err != nil {
 		st.ConnectionStatus = "ERROR"
-		st.LastError = err.Error()
+		st.LastError = "Master validation failed"
 		s.masterStates[orgID] = st
 		s.mu.Unlock()
 		return nil, err
@@ -698,7 +701,7 @@ func (s *Service) HandleDetectedMasterEvent(ctx context.Context, evt listener.De
 		s.appendMasterEvent(orgID, rec)
 		return
 	}
-	if evt.DeltaCopyQty.LessThanOrEqual(decimal.Zero) {
+	if evt.DeltaCopyQty.LessThanOrEqual(decimal.Zero) || evt.ExchangeCode != "shark" || evt.DedupKey == "" || evt.ExchangeOrderID == "" {
 		s.appendMasterEvent(orgID, rec)
 		return
 	}
@@ -939,6 +942,10 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 	usdtAvail := decimal.Zero
 	for _, b := range balances {
 		if b.Asset == "USDT" {
+			if b.Unavailable {
+				permStatus = "UNVERIFIED"
+				withdrawalDisabled = false
+			}
 			usdtAvail = b.Available
 			break
 		}
@@ -978,7 +985,7 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 	acct.APIKeyMasked = masked
 	acct.PermissionStatus = permStatus
 	acct.WithdrawalDisabled = withdrawalDisabled
-	if permStatus == "UNKNOWN" || !withdrawalDisabled {
+	if permStatus != "READ_TRADE" || !withdrawalDisabled {
 		acct.AutomatedTrading = false
 	}
 	acct.AvailableBalance = usdtAvail
@@ -993,7 +1000,7 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 // VerifyClientPermissions records an explicit, auditable operator verification of a client's
 // exchange trading and withdrawal-restriction permissions when the exchange API does not expose them.
 func (s *Service) VerifyClientPermissions(ctx context.Context, orgID, actorUserID, actorRole, accountID, permStatus string, withdrawalDisabled bool) (*ClientAccount, error) {
-	if s.cfg.TradingMode == config.ModeLive {
+	if s.cfg.TradingMode == config.ModeLive || s.repo != nil && s.repo.IsAvailable() {
 		return nil, fmt.Errorf("live permission evidence must come from the exchange")
 	}
 	if actorRole != "master_trader" && actorRole != "platform_admin" {
@@ -1124,24 +1131,39 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 	acct := s.accounts[j.ClientAccountID]
 	owner := s.masterOwners[j.OrganizationID]
 	s.mu.RUnlock()
-	if acct == nil {
+	if acct == nil || acct.OrganizationID != j.OrganizationID || owner == "" {
 		_ = s.repo.UpdateExecutionJobLifecycle(ctx, j.OrganizationID, owner, j.ID, string(execution.StatusRECONCILIATION_REQUIRED),
 			j.ExchangeOrderID, decimal.Zero, decimal.Zero, j.RequestedQuantity, decimal.Zero,
-			"CLIENT_ACCOUNT_MISSING", "Client account not found during worker dispatch", "REQUIRED", nil, nil, j.LeaseExpiresAt)
+			"CLIENT_ACCOUNT_MISSING", "Client account not found during worker dispatch", "REQUIRED", nil, nil, j.LeaseExpiresAt, nil, "")
 		return
 	}
 	dec, exchange, credErr := s.repo.LoadDecryptedCredentials(ctx, j.OrganizationID, owner, "master_trader", acct.ID)
 	if credErr != nil || exchange != j.ExchangeCode {
 		_ = s.repo.UpdateExecutionJobLifecycle(ctx, j.OrganizationID, owner, j.ID, string(execution.StatusFAILED),
 			j.ExchangeOrderID, decimal.Zero, decimal.Zero, j.RequestedQuantity, decimal.Zero,
-			"CREDENTIAL_LOAD_FAILED", "Unable to load credentials", "FAILED", nil, nil, j.LeaseExpiresAt)
+			"CREDENTIAL_LOAD_FAILED", "Unable to load credentials", "FAILED", nil, nil, j.LeaseExpiresAt, nil, "")
 		return
 	}
 	creds := exchanges.Credentials{APIKey: dec.APIKey, APISecret: dec.APISecret, Passphrase: dec.Passphrase}
 	ok := s.pool.Enqueue(execution.Job{
 		BeforeSubmit: func(ctx context.Context) error {
-			if s.IsOrgEmergencyStop(j.OrganizationID) || (s.cfg.TradingMode == config.ModeLive && !s.cfg.LiveTradingEnabled) {
+			if s.registry.IsPaused(j.ExchangeCode) || s.IsOrgEmergencyStop(j.OrganizationID) || (s.cfg.TradingMode == config.ModeLive && !s.cfg.LiveTradingEnabled) {
 				return fmt.Errorf("stopped")
+			}
+			if s.cfg.TradingMode == config.ModeLive {
+				adapter, err := s.registry.Get(j.ExchangeCode)
+				if err != nil {
+					return err
+				}
+				if !adapter.Capabilities().SupportsClientOrderID {
+					return fmt.Errorf("unverified submission identity")
+				}
+				if j.ReduceOnly {
+					positions, err := adapter.GetPositions(ctx, creds, j.Symbol)
+					if err != nil || !matchesReduction(j, positions) {
+						return fmt.Errorf("position drift")
+					}
+				}
 			}
 			return s.repo.BeginSubmission(ctx, j, owner, string(s.cfg.TradingMode), dec.Revision)
 		},
@@ -1171,7 +1193,7 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 		// Explicit enqueue failure handling: release lease and mark FAILED so it is retried safely
 		_ = s.repo.UpdateExecutionJobLifecycle(ctx, j.OrganizationID, owner, j.ID, string(execution.StatusFAILED),
 			j.ExchangeOrderID, decimal.Zero, decimal.Zero, j.RequestedQuantity, decimal.Zero,
-			"WORKER_QUEUE_FULL", "Worker pool queue full; scheduled for retry", "NONE", nil, nil, j.LeaseExpiresAt)
+			"WORKER_QUEUE_FULL", "Worker pool queue full; scheduled for retry", "NONE", nil, nil, j.LeaseExpiresAt, nil, "")
 	}
 }
 
@@ -1308,7 +1330,7 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 						now := time.Now().UTC()
 						_ = s.repo.UpdateExecutionJobLifecycle(ctx, orgID, masterUserID, tgt.JobID, string(execution.StatusFILLED),
 							exchOrdID, stResp.FilledQty, stResp.AvgFillPrice, decimal.Zero, stResp.FeeAmount,
-							"", "", "RECONCILED_FILLED", &now, &now, nil)
+							"", "", "RECONCILED_FILLED", &now, &now, nil, nil, stResp.FeeAsset)
 					}
 					continue
 				}
@@ -1449,6 +1471,16 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 			continue
 		}
 		qty := s.computeAccountQty(acct, req, refPrice)
+		if req.ReduceOnly {
+			s.mu.RLock()
+			pos := s.positions[acct.ID+":"+req.MarketType+":"+req.Symbol+":default"]
+			if pos == nil || pos.Status != "OPEN" || (req.Side == "BUY") != (pos.Side == "SHORT") {
+				qty = decimal.Zero
+			} else {
+				qty = decimal.Min(qty, pos.Quantity)
+			}
+			s.mu.RUnlock()
+		}
 		res := risk.Validate(
 			risk.GlobalContext{
 				GlobalEmergencyStop: s.IsOrgEmergencyStop(orgID),
@@ -1471,6 +1503,7 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 			},
 		)
 		if !res.Passed {
+			s.recordAudit(orgID, userID, role, "RISK_BLOCKED", "client_account", acct.ID, fmt.Sprint(res.FailedChecks))
 			cmdResp.IneligibleCount++
 			continue
 		}
@@ -1581,7 +1614,9 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 		sgKey := orgID + ":" + req.StrategyGroupID
 		for i := range cmdResp.Jobs {
 			jr := cmdResp.Jobs[i]
-			s.executions[jr.JobID] = &jr
+			if prev := s.executions[jr.JobID]; prev == nil || prev.Status == execution.StatusQUEUED {
+				s.executions[jr.JobID] = &jr
+			}
 			s.strategyGroupJobs[sgKey] = append(s.strategyGroupJobs[sgKey], jr.JobID)
 		}
 	}
@@ -1594,8 +1629,7 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 }
 
 func (s *Service) handleJobResult(res execution.JobResult) {
-	s.mu.Lock()
-	s.executions[res.JobID] = &res
+	s.mu.RLock()
 	acct, hasAcct := s.accounts[res.AccountID]
 	orgID := ""
 	clientID := ""
@@ -1604,9 +1638,79 @@ func (s *Service) handleJobResult(res execution.JobResult) {
 		orgID = acct.OrganizationID
 		clientID = acct.ClientID
 		masterOwner = s.masterOwners[orgID]
-		if res.Status == execution.StatusFILLED || res.Status == execution.StatusPARTIALLY_FILLED {
-			acct.TradesToday++
-			bookKey := acct.ID + ":" + res.Symbol
+
+	}
+	s.mu.RUnlock()
+	if !hasAcct {
+		return
+	}
+	if s.repo != nil && s.repo.IsAvailable() && orgID != "" {
+		remaining := res.RequestedQuantity.Sub(res.FilledQuantity)
+		if remaining.IsNegative() {
+			remaining = decimal.Zero
+		}
+		var completedAt *time.Time
+		if res.Status == execution.StatusFILLED || res.Status == execution.StatusCANCELLED || res.Status == execution.StatusREJECTED {
+			now := time.Now().UTC()
+			completedAt = &now
+		}
+		reconcileSt := "NONE"
+		if res.Status == execution.StatusRECONCILIATION_REQUIRED {
+			reconcileSt = "REQUIRED"
+		}
+		if err := s.repo.UpdateExecutionJobLifecycle(
+			context.Background(), orgID, masterOwner, res.JobID, string(res.Status),
+			res.ExchangeOrderID, res.FilledQuantity, res.AvgFillPrice, remaining, res.FeeAmount,
+			res.ErrorCode, res.ErrorMessage, reconcileSt, res.AckAt, completedAt, res.Lease, res.DispatchedAt, res.FeeAsset,
+		); err != nil {
+			s.logger.Error("execution_result_not_committed", "job_id", res.JobID)
+			return
+		}
+		if masterOwner != "" {
+			_ = s.repo.PersistLatency(context.Background(), orgID, masterOwner, "master_trader",
+				res.MasterTradeID, res.JobID, res.AccountID, res.ExchangeCode, res.Symbol, res.WorkerLatencyMs, res.APISubmissionMs)
+		}
+	}
+
+	s.mu.Lock()
+	previous := s.executions[res.JobID]
+	oldQty, oldValue, oldFee := decimal.Zero, decimal.Zero, decimal.Zero
+	if previous != nil {
+		if previous.Status == execution.StatusFILLED || previous.Status == execution.StatusCANCELLED {
+			s.mu.Unlock()
+			return
+		}
+		oldQty = previous.FilledQuantity
+		oldValue = oldQty.Mul(previous.AvgFillPrice)
+		oldFee = previous.FeeAmount
+		if res.DispatchedAt == nil {
+			res.DispatchedAt = previous.DispatchedAt
+			res.APISubmissionMs = previous.APISubmissionMs
+		}
+		if res.Status == execution.StatusRECONCILIATION_REQUIRED {
+			res.FilledQuantity = oldQty
+			res.AvgFillPrice = previous.AvgFillPrice
+			res.FeeAmount = oldFee
+		}
+	}
+	delta := res.FilledQuantity.Sub(oldQty)
+	if delta.IsNegative() {
+		s.mu.Unlock()
+		return
+	}
+	snapshot := res
+	s.executions[res.JobID] = &snapshot
+	if delta.IsPositive() && res.AvgFillPrice.IsPositive() {
+		px := res.FilledQuantity.Mul(res.AvgFillPrice).Sub(oldValue).Div(delta)
+		fee := res.FeeAmount.Sub(oldFee)
+		if res.FeeAsset != "USDT" {
+			fee = decimal.Zero
+		}
+		if res.Status == execution.StatusFILLED || res.Status == execution.StatusPARTIALLY_FILLED || res.Status == execution.StatusCANCELLED {
+			if oldQty.IsZero() {
+				acct.TradesToday++
+			}
+			bookKey := acct.ID + ":" + res.MarketType + ":" + res.Symbol
 			book, ok := s.books[bookKey]
 			if !ok {
 				book = &pnl.PositionBook{CostBasisMethod: pnl.CostBasisWeightedAverage}
@@ -1614,13 +1718,13 @@ func (s *Service) handleJobResult(res execution.JobResult) {
 			}
 			realized := book.ApplyFill(pnl.FillInput{
 				Side:      res.Side,
-				Quantity:  res.FilledQuantity,
-				Price:     res.AvgFillPrice,
-				FeeAmount: res.FeeAmount,
+				Quantity:  delta,
+				Price:     px,
+				FeeAmount: fee,
 			})
-			acct.DailyRealizedPnL = acct.DailyRealizedPnL.Add(realized).Sub(res.FeeAmount)
+			acct.DailyRealizedPnL = acct.DailyRealizedPnL.Add(realized).Sub(fee)
 
-			posKey := acct.ID + ":" + res.Symbol + ":default"
+			posKey := acct.ID + ":" + res.MarketType + ":" + res.Symbol + ":default"
 			if book.Quantity.IsZero() {
 				if pos, ok := s.positions[posKey]; ok {
 					pos.Quantity = decimal.Zero
@@ -1637,9 +1741,9 @@ func (s *Service) handleJobResult(res execution.JobResult) {
 					ExchangeCode:    acct.ExchangeCode,
 					StrategyGroupID: "default",
 					Symbol:          res.Symbol,
-					MarketType:      "FUTURES",
-					Side:            "LONG",
-					Quantity:        book.Quantity,
+					MarketType:      res.MarketType,
+					Side:            map[bool]string{true: "SHORT", false: "LONG"}[book.Quantity.IsNegative()],
+					Quantity:        book.Quantity.Abs(),
 					AvgEntryPrice:   book.AvgEntryPrice,
 					MarkPrice:       res.AvgFillPrice,
 					UnrealizedPnL:   book.UnrealizedPnL(res.AvgFillPrice),
@@ -1667,30 +1771,6 @@ func (s *Service) handleJobResult(res execution.JobResult) {
 	}
 	s.mu.Unlock()
 
-	if s.repo != nil && s.repo.IsAvailable() && orgID != "" {
-		remaining := res.RequestedQuantity.Sub(res.FilledQuantity)
-		if remaining.IsNegative() {
-			remaining = decimal.Zero
-		}
-		var completedAt *time.Time
-		if res.Status == execution.StatusFILLED || res.Status == execution.StatusCANCELLED || res.Status == execution.StatusREJECTED {
-			now := time.Now().UTC()
-			completedAt = &now
-		}
-		reconcileSt := "NONE"
-		if res.Status == execution.StatusRECONCILIATION_REQUIRED {
-			reconcileSt = "REQUIRED"
-		}
-		_ = s.repo.UpdateExecutionJobLifecycle(
-			context.Background(), orgID, masterOwner, res.JobID, string(res.Status),
-			res.ExchangeOrderID, res.FilledQuantity, res.AvgFillPrice, remaining, res.FeeAmount,
-			res.ErrorCode, res.ErrorMessage, reconcileSt, res.FillTime, completedAt, res.Lease,
-		)
-		if masterOwner != "" {
-			_ = s.repo.PersistLatency(context.Background(), orgID, masterOwner, "master_trader",
-				res.MasterTradeID, res.JobID, res.AccountID, res.ExchangeCode, res.Symbol, res.WorkerLatencyMs, res.APISubmissionMs)
-		}
-	}
 	if orgID != "" {
 		s.hub.Broadcast(orgID, clientID, "EXECUTION_UPDATE", res)
 		if res.Status == execution.StatusREJECTED || res.Status == execution.StatusRECONCILIATION_REQUIRED {
@@ -1704,7 +1784,7 @@ func (s *Service) computeAccountQty(acct *ClientAccount, req MasterCommandReques
 	if req.Side == "EXIT" {
 		s.mu.RLock()
 		defer s.mu.RUnlock()
-		posKey := acct.ID + ":" + req.Symbol + ":default"
+		posKey := acct.ID + ":" + req.MarketType + ":" + req.Symbol + ":default"
 		if pos, ok := s.positions[posKey]; ok && pos.Status == "OPEN" {
 			return pos.Quantity
 		}
@@ -1783,7 +1863,8 @@ func (s *Service) ListAccounts(orgID, role, clientID string) []*ClientAccount {
 		if role == "client" && a.ClientID != clientID {
 			continue
 		}
-		out = append(out, a)
+		copy := *a
+		out = append(out, &copy)
 	}
 	return out
 }
@@ -1834,7 +1915,8 @@ func (s *Service) ListExecutions(orgID, role, clientID string) []*execution.JobR
 		if role == "client" && acct.ClientID != clientID {
 			continue
 		}
-		out = append(out, j)
+		copy := *j
+		out = append(out, &copy)
 	}
 	return out
 }
@@ -1851,7 +1933,8 @@ func (s *Service) ListPositions(orgID, role, clientID string) []*ManagedPosition
 		if role == "client" && (acct == nil || acct.ClientID != clientID) {
 			continue
 		}
-		out = append(out, p)
+		copy := *p
+		out = append(out, &copy)
 	}
 	return out
 }
@@ -1934,4 +2017,21 @@ func (s *Service) seedDemoAccounts() {
 			LastSyncAt: time.Now().UTC(),
 		}
 	}
+}
+
+func matchesReduction(j repository.ClaimedExecutionJob, positions []exchanges.Position) bool {
+	if j.MarketType != "FUTURES" || !j.RequestedQuantity.IsPositive() {
+		return false
+	}
+	matches := 0
+	for _, pos := range positions {
+		if pos.Symbol != j.Symbol || pos.MarketType != j.MarketType {
+			continue
+		}
+		if pos.PositionID == "" || pos.Quantity.LessThan(j.RequestedQuantity) || !(pos.Side == "LONG" && j.Side == "SELL" || pos.Side == "SHORT" && j.Side == "BUY") {
+			return false
+		}
+		matches++
+	}
+	return matches == 1
 }

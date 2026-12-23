@@ -72,6 +72,10 @@ func (s *Service) refreshAccount(parent context.Context, a ClientAccount) {
 			if row.Asset == "USDT" && !row.Available.IsNegative() {
 				balance = row.Available
 				locked = row.Locked
+				if row.Unavailable {
+					safe = false
+					perm = "UNVERIFIED"
+				}
 				found = true
 				break
 			}

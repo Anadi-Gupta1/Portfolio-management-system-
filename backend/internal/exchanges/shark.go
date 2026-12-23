@@ -155,14 +155,17 @@ func (s *SharkAdapter) ValidateMasterReadCredentials(ctx context.Context, creds 
 	if creds.APIKey == "" || creds.APISecret == "" {
 		return "INVALID", false, ErrAuthFailed
 	}
-	_, status, err := s.doSignedGET(ctx, creds, "/v1/order/open-orders", nil)
+	raw, status, err := s.doSignedGET(ctx, creds, "/v1/order/open-orders", nil)
 	if err != nil {
 		return "INVALID", false, err
 	}
 	if status >= 400 {
 		return "INVALID", false, fmt.Errorf("shark master credential check failed with HTTP %d", status)
 	}
-	return "READ_ONLY", true, nil
+	if _, err := parseSharkOrderSnapshots(raw); err != nil {
+		return "INVALID", false, ErrAuthFailed
+	}
+	return "READ_ONLY", false, nil
 }
 
 // CreateListenKey calls POST /v1/retail/listen-key with timestamp in the signed JSON body
@@ -258,21 +261,22 @@ func (s *SharkAdapter) GetOpenOrderSnapshots(ctx context.Context, creds Credenti
 
 func parseSharkOrderSnapshots(raw []byte) ([]SharkOrderSnapshot, error) {
 	type rawOrder struct {
-		OrderID       string `json:"orderId"`
-		ClientOrderID string `json:"clientOrderId"`
-		Symbol        string `json:"symbol"`
-		MarketType    string `json:"marketType"`
-		ProductType   string `json:"productType"`
-		Side          string `json:"side"`
-		Type          string `json:"type"`
-		PlaceType     string `json:"placeType"`
-		ReduceOnly    bool   `json:"reduceOnly"`
-		Status        string `json:"status"`
-		Quantity      string `json:"quantity"`
-		Price         string `json:"price"`
-		ExecutedQty   string `json:"executedQty"`
-		AvgPrice      string `json:"avgPrice"`
-		UpdatedAt     int64  `json:"updateTime"`
+		OrderID       string      `json:"orderId"`
+		ClientOrderID string      `json:"clientOrderId"`
+		Symbol        string      `json:"symbol"`
+		MarketType    string      `json:"marketType"`
+		ProductType   string      `json:"productType"`
+		Side          string      `json:"side"`
+		Type          string      `json:"type"`
+		PlaceType     string      `json:"placeType"`
+		ReduceOnly    bool        `json:"reduceOnly"`
+		Status        string      `json:"status"`
+		Quantity      json.Number `json:"quantity"`
+		Price         json.Number `json:"price"`
+		ExecutedQty   json.Number `json:"executedQty"`
+		FilledAmount  json.Number `json:"filledAmount"`
+		AvgPrice      json.Number `json:"avgPrice"`
+		UpdatedAt     int64       `json:"updateTime"`
 	}
 	var rows []rawOrder
 	if err := json.Unmarshal(raw, &rows); err != nil {
@@ -284,14 +288,23 @@ func parseSharkOrderSnapshots(raw []byte) ([]SharkOrderSnapshot, error) {
 		}
 		rows = wrapped.Data
 	}
+	if rows == nil {
+		return nil, ErrAuthFailed
+	}
 	out := make([]SharkOrderSnapshot, 0, len(rows))
 	for _, r := range rows {
-		qty, _ := decimal.NewFromString(r.Quantity)
-		filled, _ := decimal.NewFromString(r.ExecutedQty)
-		avgPx, _ := decimal.NewFromString(r.AvgPrice)
+		if r.OrderID == "" {
+			r.OrderID = r.ClientOrderID
+		}
+		if r.ExecutedQty == "" {
+			r.ExecutedQty = r.FilledAmount
+		}
+		qty, _ := decimal.NewFromString(string(r.Quantity))
+		filled, _ := decimal.NewFromString(string(r.ExecutedQty))
+		avgPx, _ := decimal.NewFromString(string(r.AvgPrice))
 		var limitPx *decimal.Decimal
 		if r.Price != "" {
-			if p, pErr := decimal.NewFromString(r.Price); pErr == nil && p.GreaterThan(decimal.Zero) {
+			if p, pErr := decimal.NewFromString(string(r.Price)); pErr == nil && p.GreaterThan(decimal.Zero) {
 				limitPx = &p
 			}
 		}
@@ -361,12 +374,15 @@ func (s *SharkAdapter) ValidateCredentials(ctx context.Context, creds Credential
 	if creds.APIKey == "" || creds.APISecret == "" {
 		return "INVALID", false, ErrAuthFailed
 	}
-	_, status, err := s.doSignedGET(ctx, creds, "/v1/order/open-orders", nil)
+	raw, status, err := s.doSignedGET(ctx, creds, "/v1/order/open-orders", nil)
 	if err != nil {
 		return "INVALID", false, err
 	}
 	if status >= 400 {
 		return "INVALID", false, fmt.Errorf("shark credential check failed with HTTP %d", status)
+	}
+	if _, err := parseSharkOrderSnapshots(raw); err != nil {
+		return "INVALID", false, ErrAuthFailed
 	}
 	return "UNKNOWN", false, nil
 }
@@ -381,11 +397,15 @@ func (s *SharkAdapter) GetBalances(ctx context.Context, creds Credentials) ([]Ba
 	}
 	var wallet struct {
 		MarginAsset      string
+		WalletBalance    *decimal.Decimal
 		AvailableBalance *decimal.Decimal
 		LockedBalance    decimal.Decimal
 	}
-	if json.Unmarshal(raw, &wallet) != nil || wallet.MarginAsset != "USDT" || wallet.AvailableBalance == nil || wallet.AvailableBalance.IsNegative() {
+	if json.Unmarshal(raw, &wallet) != nil || wallet.MarginAsset != "USDT" || (wallet.AvailableBalance == nil && wallet.WalletBalance == nil) || (wallet.AvailableBalance != nil && wallet.AvailableBalance.IsNegative()) {
 		return nil, ErrUnsupportedOperation
+	}
+	if wallet.AvailableBalance == nil {
+		return []Balance{{Asset: wallet.MarginAsset, Unavailable: true, Locked: wallet.LockedBalance}}, nil
 	}
 	return []Balance{{Asset: wallet.MarginAsset, Available: *wallet.AvailableBalance, Locked: wallet.LockedBalance}}, nil
 }
@@ -524,8 +544,8 @@ func (s *SharkAdapter) GetOpenOrders(ctx context.Context, creds Credentials, sym
 	}
 	out := make([]OrderResponse, 0, len(rows))
 	for _, r := range rows {
-		filled, _ := decimal.NewFromString(r.ExecutedQty)
-		avgPx, _ := decimal.NewFromString(r.AvgPrice)
+		filled, _ := decimal.NewFromString(string(r.ExecutedQty))
+		avgPx, _ := decimal.NewFromString(string(r.AvgPrice))
 		out = append(out, OrderResponse{
 			ExchangeOrderID: r.OrderID,
 			Status:          normalizeSharkStatus(r.Status),
@@ -538,7 +558,7 @@ func (s *SharkAdapter) GetOpenOrders(ctx context.Context, creds Credentials, sym
 }
 
 func (s *SharkAdapter) CancelOrder(ctx context.Context, creds Credentials, symbol, exchangeOrderID string) error {
-	_, status, err := s.doSignedPOST(ctx, creds, "/v1/order/delete-order", map[string]any{
+	raw, status, err := s.doSignedPOST(ctx, creds, "/v1/order/delete-order", map[string]any{
 		"symbol":  strings.ReplaceAll(symbol, "/", ""),
 		"orderId": exchangeOrderID,
 	})
@@ -547,6 +567,10 @@ func (s *SharkAdapter) CancelOrder(ctx context.Context, creds Credentials, symbo
 	}
 	if status >= 400 {
 		return fmt.Errorf("shark cancel order failed: HTTP %d", status)
+	}
+	confirmation, err := parseOrder(raw, "")
+	if err != nil || confirmation.Status != "CANCELLED" || confirmation.ExchangeOrderID != exchangeOrderID {
+		return ErrTimeoutUnknown
 	}
 	return nil
 }
@@ -576,7 +600,7 @@ func (s *SharkAdapter) GetPositions(ctx context.Context, creds Credentials, symb
 	}
 	out := make([]Position, 0, len(rows))
 	for _, r := range rows {
-		qty, _ := decimal.NewFromString(r.Quantity)
+		qty, _ := decimal.NewFromString(string(r.Quantity))
 		entry, _ := decimal.NewFromString(r.EntryPrice)
 		mark, _ := decimal.NewFromString(r.MarkPrice)
 		out = append(out, Position{

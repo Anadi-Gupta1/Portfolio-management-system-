@@ -151,11 +151,10 @@ export const ClientsPage: React.FC = () => {
       return;
     }
     try {
-      const created = await tradingApi.createClient({ ...newClient, account_label: label });
+      await tradingApi.createClient({ ...newClient, account_label: label });
       queryClient.invalidateQueries({ queryKey: ['accounts'] });
       setAddOpen(false);
-      setConnectTarget(created);
-      addToast({ title: 'Client Created', description: 'Status is PENDING until backend authenticates the API key.', variant: 'default' });
+      addToast({ title: 'Client created', description: 'The client can sign in and connect their own exchange account.', variant: 'default' });
     } catch (err) {
       addToast({ title: 'Failed to create client', description: err instanceof Error ? err.message : 'Error', variant: 'error' });
     }
@@ -243,7 +242,7 @@ export const ClientsPage: React.FC = () => {
                 <th className="py-2.5 pr-4 font-medium">Client</th>
                 <th className="py-2.5 pr-4 font-medium">Exchange</th>
                 <th className="py-2.5 pr-4 font-medium">Connection</th>
-                <th className="py-2.5 pr-4 font-medium">Auto Trading</th>
+                <th className="py-2.5 pr-4 font-medium">{user?.role==='client' ? 'Copy consent' : 'Copying active'}</th>
                 <th className="py-2.5 pr-4 font-medium">Available Balance</th>
                 <th className="py-2.5 pr-4 font-medium">Daily P&L</th>
                 <th className="py-2.5 pr-4 font-medium">Trades</th>
@@ -261,7 +260,7 @@ export const ClientsPage: React.FC = () => {
                   <td className="py-3 pr-4">
                     <Badge variant={a.connection_status === 'CONNECTED' ? 'success' : 'destructive'}>
                       {a.connection_status}
-                    </Badge>
+                    </Badge><div className="mt-1 text-[11px] text-muted-foreground">{a.permission_status}</div>
                   </td>
                   <td className="py-3 pr-4">
                     <Switch
@@ -303,7 +302,7 @@ export const ClientsPage: React.FC = () => {
             </CardHeader>
             <CardContent className="space-y-2 text-xs">
               <div className="flex justify-between"><span>API Key (Masked):</span><span className="font-mono">{selectedAccount.api_key_masked}</span></div>
-              <div className="flex justify-between"><span>Permissions:</span><span>{selectedAccount.permission_status} (Withdrawals Disabled)</span></div>
+              <div className="flex justify-between"><span>Permissions:</span><span>{selectedAccount.permission_status} · {selectedAccount.withdrawal_disabled ? 'Withdrawals disabled' : 'Withdrawals unverified'}</span></div>
               <div className="flex justify-between"><span>Sizing Mode:</span><span>{selectedAccount.sizing_mode} ({selectedAccount.master_multiplier}x)</span></div>
               <div className="flex justify-between"><span>Max Order Value:</span><span>{formatUSDT(selectedAccount.risk_limits.max_order_value_usdt)}</span></div>
               <div className="pt-3 flex justify-end">

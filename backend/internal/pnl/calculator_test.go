@@ -43,3 +43,12 @@ func TestPositionBook_WeightedAverageAndRealizedPnL(t *testing.T) {
 		t.Fatalf("expected remaining qty 0.1, got %s", book.Quantity.String())
 	}
 }
+
+func TestShortAndReverse(t *testing.T) {
+	b := pnl.PositionBook{}
+	b.ApplyFill(pnl.FillInput{Side: "SELL", Quantity: decimal.NewFromInt(2), Price: decimal.NewFromInt(90)})
+	delta := b.ApplyFill(pnl.FillInput{Side: "BUY", Quantity: decimal.NewFromInt(3), Price: decimal.NewFromInt(80)})
+	if delta.String() != "20" || b.Quantity.String() != "1" || b.AvgEntryPrice.String() != "80" {
+		t.Fatal(b)
+	}
+}

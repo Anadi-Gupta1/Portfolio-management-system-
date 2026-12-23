@@ -52,7 +52,7 @@ func TestSharkAdapter_GETSigningHeadersAndTimestamp(t *testing.T) {
 		APIKey:    apiKey,
 		APISecret: apiSecret,
 	})
-	if err != nil || perm != "READ_ONLY" || !wdDisabled {
+	if err != nil || perm != "READ_ONLY" || wdDisabled {
 		t.Fatalf("expected READ_ONLY validation success, got perm=%s wd=%v err=%v", perm, wdDisabled, err)
 	}
 	if capturedMethod != http.MethodGet || capturedPath != "/v1/order/open-orders" {

@@ -1,3 +1,4 @@
+import {apiRequest} from '@/lib/api';
 import {distribution, percentile} from '@/lib/timing';
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -206,7 +207,7 @@ export const ProfitLossPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold tracking-tight">Profit & Loss Ledger</h1>
           <p className="text-xs text-muted-foreground">
-            Calculated from immutable exchange fills & fees. Deposits/withdrawals tracked separately.
+            Session estimates use confirmed order quantities. Funding and external transfers are excluded.
           </p>
         </div>
         <Badge variant="outline">Cost Basis: WEIGHTED_AVERAGE</Badge>
@@ -215,11 +216,12 @@ export const ProfitLossPage: React.FC = () => {
       <div className="grid gap-4 sm:grid-cols-3">
         <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Total Realized P&L</p><p className="mt-1 text-xl font-bold tabular-nums text-emerald-500">{formatUSDT(totalRealized)}</p></CardContent></Card>
         <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Tracked Accounts</p><p className="mt-1 text-xl font-bold tabular-nums">{scoped.length}</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Accounting Status</p><p className="mt-1 text-xl font-bold">Immutable Ledger</p></CardContent></Card>
+        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Accounting Status</p><p className="mt-1 text-xl font-bold">Session estimate</p></CardContent></Card>
       </div>
 
+      {!isDemoToken && <ConfirmationReport />}
       <Card>
-        <CardHeader><CardTitle>Client-Wise P&L Breakdown</CardTitle></CardHeader>
+        <CardHeader><CardTitle>Session breakdown</CardTitle></CardHeader>
         <CardContent className="overflow-x-auto">
           <table className="w-full text-left text-xs tabular-nums">
             <thead>
@@ -250,3 +252,61 @@ export const ProfitLossPage: React.FC = () => {
     </div>
   );
 };
+
+type Confirmation = {
+  account: string; name: string; symbol: string; market: string; fee_asset: string;
+  volume: string; gross: string; fees: string; confirmations: number;
+};
+
+function ConfirmationReport() {
+  const today = new Date().toISOString().slice(0,10);
+  const [start,setStart] = useState(today);
+  const [end,setEnd] = useState(today);
+  const valid = Boolean(start && end && start <= end);
+  const query = useQuery({
+    queryKey: ['confirmations',start,end],
+    enabled: valid,
+    queryFn: () => {
+      const range = new URLSearchParams({
+        from: new Date(start).toISOString(),
+        to: new Date(Date.parse(end)+86400000).toISOString(),
+      });
+      return apiRequest<Confirmation[]>('/reports/confirmations?'+range);
+    },
+  });
+  const rows = query.data ?? [];
+  const exportCsv = () => {
+    const quote = (value: string|number) => {
+      const text = String(value);
+      const safe = /^[\s=+@-]/.test(text) && !/^-?\d+(\.\d+)?$/.test(text) ? "'"+text : text;
+      return '"'+safe.replace(/"/g,'""')+'"';
+    };
+    const data = [Object.keys(rows[0]), ...rows.map(row => Object.values(row))];
+    const blob = new Blob([data.map(row => row.map(quote).join(',')).join('\r\n')],{type:'text/csv'});
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `confirmations-${start}-${end}.csv`;
+    a.click();
+    setTimeout(()=>URL.revokeObjectURL(a.href),1000);
+  };
+  return <Card>
+    <CardHeader><CardTitle>Confirmed execution changes</CardTitle></CardHeader>
+    <CardContent className="space-y-4 overflow-x-auto">
+      <div className="flex flex-wrap items-center gap-3 text-sm">
+        <label>From UTC <input className="rounded border bg-background p-2" type="date" value={start} onChange={e=>setStart(e.target.value)} /></label>
+        <label>Through UTC <input className="rounded border bg-background p-2" type="date" value={end} onChange={e=>setEnd(e.target.value)} /></label>
+        <Button disabled={!rows.length} onClick={exportCsv}>CSV</Button>
+        <Button disabled={!rows.length} onClick={()=>window.print()}>Print</Button>
+      </div>
+      <p className="text-xs text-muted-foreground">Grouped by account, market and fee currency using the time ApexSync observed each increase in filled quantity. Gross realized P&amp;L is in quote currency before fees.</p>
+      {!valid ? 'Choose a valid date range.' : query.isError ? 'Report unavailable. Check the database and date range.' : query.isPending ? 'Loading…' : !rows.length ? 'No confirmations in this period.' :
+        <table className="w-full text-left text-xs tabular-nums">
+          <thead><tr>{['Client','Market','Changes','Volume','Gross realized','Reported fees'].map(h=><th className="py-2 pr-4" key={h}>{h}</th>)}</tr></thead>
+          <tbody>{rows.map(r=><tr key={[r.account,r.symbol,r.market,r.fee_asset].join('/')} className="border-t">
+            <td className="py-3">{r.name}</td><td>{r.symbol} · {r.market}</td><td>{r.confirmations}</td>
+            <td>{r.volume}</td><td>{toDecimal(r.gross).toString()}</td><td>{r.fee_asset==='UNKNOWN'?'Unknown':r.fees+' '+r.fee_asset}</td>
+          </tr>)}</tbody>
+        </table>}
+    </CardContent>
+  </Card>;
+}

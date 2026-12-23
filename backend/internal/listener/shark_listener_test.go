@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -155,12 +156,12 @@ func TestSharkMasterListener_MockSocketIOStreamIntegration(t *testing.T) {
 
 	var capturedEngineIOPath string
 	var capturedConnectPacket string
-	var renewCalled bool
+	var renewCalled atomic.Bool
 	mux := http.NewServeMux()
 	mux.HandleFunc("/v1/retail/listen-key", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPut {
-			renewCalled = true
+			renewCalled.Store(true)
 		}
 		_, _ = w.Write([]byte(`{"listenKey":"lk_integration_xyz"}`))
 	})
@@ -223,7 +224,7 @@ func TestSharkMasterListener_MockSocketIOStreamIntegration(t *testing.T) {
 		mu.Lock()
 		n := len(got)
 		mu.Unlock()
-		if n > 0 && renewCalled {
+		if n > 0 && renewCalled.Load() {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -240,7 +241,7 @@ func TestSharkMasterListener_MockSocketIOStreamIntegration(t *testing.T) {
 	if !st.TransportConnected || !st.NamespaceConnected || !st.PrivateEventReceived || !st.EventPersisted {
 		t.Fatalf("expected all connection lifecycle flags true, got %+v", st)
 	}
-	if !renewCalled {
+	if !renewCalled.Load() {
 		t.Fatal("expected periodic PUT /v1/retail/listen-key renewal to be called")
 	}
 	mu.Lock()

@@ -38,9 +38,10 @@ type Capabilities struct {
 }
 
 type Balance struct {
-	Asset     string          `json:"asset"`
-	Available decimal.Decimal `json:"available"`
-	Locked    decimal.Decimal `json:"locked"`
+	Unavailable bool            `json:"unavailable,omitempty"`
+	Asset       string          `json:"asset"`
+	Available   decimal.Decimal `json:"available"`
+	Locked      decimal.Decimal `json:"locked"`
 }
 
 type Ticker struct {

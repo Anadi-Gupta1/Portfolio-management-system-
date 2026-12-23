@@ -55,6 +55,10 @@ func main() {
 		encryptor = enc
 	}
 
+	if cfg.TradingMode == config.ModeLive && (db == nil || encryptor == nil || cfg.AuthURL == "" || cfg.AuthKey == "") {
+		logger.Error("live_dependencies_unavailable")
+		os.Exit(1)
+	}
 	registry := exchanges.NewRegistry()
 	if cfg.TradingMode == config.ModeLive && cfg.LiveTradingEnabled {
 		registry.Register(exchanges.NewSharkAdapter(cfg.SharkBaseURL, cfg.SharkTimeout))
@@ -83,11 +87,11 @@ func main() {
 	} else if encryptor != nil {
 		tradingSvc.SetPersistence(nil, encryptor)
 	}
-	tradingSvc.StartWorkers(ctx)
 	if err := tradingSvc.RestoreFromDatabase(ctx); err != nil {
 		logger.Warn("startup_restore_failed", "error", err)
 	}
 
+	tradingSvc.StartWorkers(ctx)
 	router := api.NewRouter(cfg, logger, db, registry, tradingSvc, notifSvc, hub)
 
 	srv := &http.Server{

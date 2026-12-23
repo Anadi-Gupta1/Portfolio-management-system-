@@ -14,6 +14,7 @@ import (
 	"github.com/trading-platform/backend/internal/listener"
 	"github.com/trading-platform/backend/internal/middleware"
 	"github.com/trading-platform/backend/internal/notifications"
+	"github.com/trading-platform/backend/internal/repository"
 	"github.com/trading-platform/backend/internal/response"
 	"github.com/trading-platform/backend/internal/trading"
 	"github.com/trading-platform/backend/internal/websocket"
@@ -190,7 +191,7 @@ func NewRouter(
 					req,
 				)
 				if err != nil {
-					response.Error(c, http.StatusBadRequest, "CLIENT_CREATE_FAILED", err.Error())
+					response.Error(c, http.StatusBadRequest, "CLIENT_CREATE_FAILED", "Request could not be completed. Check account access and connection status.")
 					return
 				}
 				response.Created(c, "Client account created — awaiting API credential validation", acct)
@@ -225,7 +226,7 @@ func NewRouter(
 					req,
 				)
 				if err != nil {
-					response.Error(c, http.StatusBadRequest, "API_VALIDATION_FAILED", err.Error())
+					response.Error(c, http.StatusBadRequest, "API_VALIDATION_FAILED", "Request could not be completed. Check account access and connection status.")
 					return
 				}
 				response.OK(c, "Exchange credentials validated, encrypted, and connected", acct)
@@ -240,7 +241,7 @@ func NewRouter(
 					c.GetString(middleware.ContextClientIDKey),
 					c.Param("id"),
 				); err != nil {
-					response.Error(c, http.StatusForbidden, "REVOKE_FAILED", err.Error())
+					response.Error(c, http.StatusForbidden, "REVOKE_FAILED", "Request could not be completed. Check account access and connection status.")
 					return
 				}
 				response.OK(c, "API credentials revoked and automated trading disabled", gin.H{"account_id": c.Param("id")})
@@ -263,7 +264,7 @@ func NewRouter(
 					req.Enabled,
 				)
 				if err != nil {
-					response.Error(c, http.StatusForbidden, "OPERATION_DENIED", err.Error())
+					response.Error(c, http.StatusForbidden, "OPERATION_DENIED", "Request could not be completed. Check account access and connection status.")
 					return
 				}
 				response.OK(c, "Automated trading updated", acct)
@@ -337,7 +338,7 @@ func NewRouter(
 					req,
 				)
 				if err != nil {
-					response.Error(c, http.StatusBadRequest, "MASTER_AUTH_FAILED", err.Error())
+					response.Error(c, http.StatusBadRequest, "MASTER_AUTH_FAILED", "Request could not be completed. Check account access and connection status.")
 					return
 				}
 				response.OK(c, "Master SharkExchange API authenticated, encrypted, and listener started", st)
@@ -351,7 +352,7 @@ func NewRouter(
 					c.GetString(middleware.ContextRoleKey),
 				)
 				if err != nil {
-					response.Error(c, http.StatusBadRequest, "MASTER_TEST_FAILED", err.Error())
+					response.Error(c, http.StatusBadRequest, "MASTER_TEST_FAILED", "Request could not be completed. Check account access and connection status.")
 					return
 				}
 				response.OK(c, "Master SharkExchange API connection verified", st)
@@ -365,7 +366,7 @@ func NewRouter(
 					c.GetString(middleware.ContextRoleKey),
 				)
 				if err != nil {
-					response.Error(c, http.StatusInternalServerError, "REVOKE_FAILED", err.Error())
+					response.Error(c, http.StatusInternalServerError, "REVOKE_FAILED", "Request could not be completed. Check account access and connection status.")
 					return
 				}
 				response.OK(c, "Master SharkExchange API revoked and listener stopped", st)
@@ -389,7 +390,7 @@ func NewRouter(
 					req.ReplicationPolicy,
 				)
 				if err != nil {
-					response.Error(c, http.StatusBadRequest, "MASTER_AUTOMATION_FAILED", err.Error())
+					response.Error(c, http.StatusBadRequest, "MASTER_AUTOMATION_FAILED", "Request could not be completed. Check account access and connection status.")
 					return
 				}
 				response.OK(c, "Master copy automation updated", st)
@@ -398,7 +399,7 @@ func NewRouter(
 			protected.POST("/master/reconcile", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
 				count, err := tradingSvc.TriggerMasterReconcile(c.Request.Context(), c.GetString(middleware.ContextOrgIDKey))
 				if err != nil {
-					response.Error(c, http.StatusBadRequest, "RECONCILE_FAILED", err.Error())
+					response.Error(c, http.StatusBadRequest, "RECONCILE_FAILED", "Request could not be completed. Check account access and connection status.")
 					return
 				}
 				response.OK(c, "Master REST reconciliation completed", gin.H{"new_events_detected": count})
@@ -435,7 +436,7 @@ func NewRouter(
 					req.WithdrawalDisabled,
 				)
 				if err != nil {
-					response.Error(c, http.StatusBadRequest, "PERMISSION_VERIFY_FAILED", err.Error())
+					response.Error(c, http.StatusBadRequest, "PERMISSION_VERIFY_FAILED", "Request could not be completed. Check account access and connection status.")
 					return
 				}
 				response.OK(c, "Client permissions verified", acct)
@@ -460,6 +461,24 @@ func NewRouter(
 				response.OK(c, "Emergency stop state updated", gin.H{"active": req.Active})
 			})
 
+			protected.GET("/reports/confirmations", func(c *gin.Context) {
+				if db == nil {
+					response.Error(c, 503, "NO_DATABASE", "Confirmation history unavailable")
+					return
+				}
+				from, e := time.Parse(time.RFC3339, c.Query("from"))
+				to, e2 := time.Parse(time.RFC3339, c.Query("to"))
+				if e != nil || e2 != nil || !to.After(from) || to.Sub(from) > 366*24*time.Hour {
+					response.Error(c, 400, "INVALID_RANGE", "Choose a positive interval up to 366 days")
+					return
+				}
+				data, err := repository.Report(c.Request.Context(), db, c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey), c.GetString(middleware.ContextClientIDKey), string(cfg.TradingMode), from, to)
+				if err != nil {
+					response.Error(c, 503, "REPORT_FAILED", "Cannot load confirmation history")
+					return
+				}
+				response.OK(c, "Execution confirmations", data)
+			})
 			protected.GET("/executions", func(c *gin.Context) {
 				execs := tradingSvc.ListExecutions(
 					c.GetString(middleware.ContextOrgIDKey),

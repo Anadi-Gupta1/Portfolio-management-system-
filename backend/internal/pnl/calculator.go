@@ -8,12 +8,12 @@ import (
 const CostBasisWeightedAverage = "WEIGHTED_AVERAGE"
 
 type PositionBook struct {
-	Quantity          decimal.Decimal
-	AvgEntryPrice     decimal.Decimal
-	RealizedPnL       decimal.Decimal
-	TotalFees         decimal.Decimal
-	TotalFunding      decimal.Decimal
-	CostBasisMethod   string
+	Quantity        decimal.Decimal
+	AvgEntryPrice   decimal.Decimal
+	RealizedPnL     decimal.Decimal
+	TotalFees       decimal.Decimal
+	TotalFunding    decimal.Decimal
+	CostBasisMethod string
 }
 
 type FillInput struct {
@@ -26,34 +26,31 @@ type FillInput struct {
 // ApplyFill updates position quantity, weighted-average entry price, realized P&L,
 // and cumulative fees from an immutable exchange fill record.
 func (b *PositionBook) ApplyFill(fill FillInput) (realizedDelta decimal.Decimal) {
-	if b.CostBasisMethod == "" {
-		b.CostBasisMethod = CostBasisWeightedAverage
-	}
-	b.TotalFees = b.TotalFees.Add(fill.FeeAmount)
-
-	if fill.Side == "BUY" {
-		totalCost := b.Quantity.Mul(b.AvgEntryPrice).Add(fill.Quantity.Mul(fill.Price))
-		newQty := b.Quantity.Add(fill.Quantity)
-		if newQty.GreaterThan(decimal.Zero) {
-			b.AvgEntryPrice = totalCost.Div(newQty)
-		}
-		b.Quantity = newQty
+	if !fill.Quantity.IsPositive() || !fill.Price.IsPositive() || (fill.Side != "BUY" && fill.Side != "SELL") {
 		return decimal.Zero
 	}
-
-	// SELL reduces/closes long exposure and realizes P&L
-	closedQty := fill.Quantity
-	if closedQty.GreaterThan(b.Quantity) {
-		closedQty = b.Quantity
+	b.CostBasisMethod = CostBasisWeightedAverage
+	b.TotalFees = b.TotalFees.Add(fill.FeeAmount)
+	change := fill.Quantity
+	if fill.Side == "SELL" {
+		change = change.Neg()
 	}
-	if closedQty.GreaterThan(decimal.Zero) {
-		realizedDelta = fill.Price.Sub(b.AvgEntryPrice).Mul(closedQty)
+	next := b.Quantity.Add(change)
+	if b.Quantity.IsZero() || b.Quantity.Sign() == change.Sign() {
+		b.AvgEntryPrice = b.Quantity.Abs().Mul(b.AvgEntryPrice).Add(fill.Quantity.Mul(fill.Price)).Div(next.Abs())
+	} else {
+		realizedDelta = decimal.Min(fill.Quantity, b.Quantity.Abs()).Mul(fill.Price.Sub(b.AvgEntryPrice))
+		if b.Quantity.IsNegative() {
+			realizedDelta = realizedDelta.Neg()
+		}
 		b.RealizedPnL = b.RealizedPnL.Add(realizedDelta)
-		b.Quantity = b.Quantity.Sub(closedQty)
-		if b.Quantity.IsZero() {
+		if next.IsZero() {
 			b.AvgEntryPrice = decimal.Zero
+		} else if next.Sign() != b.Quantity.Sign() {
+			b.AvgEntryPrice = fill.Price
 		}
 	}
+	b.Quantity = next
 	return realizedDelta
 }
 

@@ -54,6 +54,9 @@ type AttemptRecord struct {
 }
 
 type JobResult struct {
+	MarketType        string          `json:"market_type"`
+	FeeAsset          string          `json:"fee_asset,omitempty"`
+	AckAt             *time.Time      `json:"acknowledged_at,omitempty"`
 	Lease             *time.Time      `json:"-"`
 	DispatchedAt      *time.Time      `json:"dispatched_at,omitempty"`
 	JobID             string          `json:"job_id"`
@@ -84,6 +87,8 @@ type WorkerPool struct {
 	workerCount  int
 	perExchLimit int
 	execTimeout  time.Duration
+	queueMu      sync.RWMutex
+	stopped      bool
 	jobsCh       chan Job
 	exchMu       sync.Mutex
 	exchSem      map[string]chan struct{}
@@ -135,11 +140,21 @@ func (p *WorkerPool) Start(ctx context.Context) {
 }
 
 func (p *WorkerPool) Stop() {
-	close(p.jobsCh)
+	p.queueMu.Lock()
+	if !p.stopped {
+		p.stopped = true
+		close(p.jobsCh)
+	}
+	p.queueMu.Unlock()
 	p.wg.Wait()
 }
 
 func (p *WorkerPool) Enqueue(job Job) bool {
+	p.queueMu.RLock()
+	defer p.queueMu.RUnlock()
+	if p.stopped {
+		return false
+	}
 	select {
 	case p.jobsCh <- job:
 		return true
@@ -179,7 +194,7 @@ func (p *WorkerPool) workerLoop(ctx context.Context, workerID int) {
 
 func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobResult {
 	workerStart := time.Now()
-	res := JobResult{Lease: job.LeaseExpiresAt,
+	res := JobResult{MarketType: job.MarketType, Lease: job.LeaseExpiresAt,
 		JobID:             job.ID,
 		MasterTradeID:     job.MasterTradeID,
 		AccountID:         job.AccountID,
@@ -193,7 +208,10 @@ func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobR
 
 	adapter, err := p.registry.Get(job.ExchangeCode)
 	if err != nil {
-		res.Status = StatusREJECTED
+		res.Status = StatusRECONCILIATION_REQUIRED
+		if job.Status == StatusCLAIMED || job.Status == StatusQUEUED {
+			res.Status = StatusREJECTED
+		}
 		res.ErrorCode = "ADAPTER_UNAVAILABLE"
 		res.ErrorMessage = "exchange request unsuccessful"
 		res.WorkerLatencyMs = time.Since(workerStart).Milliseconds()
@@ -316,14 +334,16 @@ func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobR
 		return res
 	}
 
-	if resp == nil || resp.ExchangeOrderID == "" || resp.Status == "" {
+	if !validResponse(resp, job) {
 		res.Status = StatusRECONCILIATION_REQUIRED
 		return res
 	}
 	now := time.Now().UTC()
+	res.AckAt = &now
 	res.ExchangeOrderID = resp.ExchangeOrderID
 	res.FilledQuantity = resp.FilledQty
 	res.AvgFillPrice = resp.AvgFillPrice
+	res.FeeAsset = resp.FeeAsset
 	res.FeeAmount = resp.FeeAmount
 	res.Status = Status(resp.Status)
 	if res.FilledQuantity.IsPositive() {
@@ -356,10 +376,11 @@ func (p *WorkerPool) reconcileOnly(ctx context.Context, adapter exchanges.Exchan
 	ctx, cancel := context.WithTimeout(ctx, p.execTimeout)
 	defer cancel()
 	recResp, recErr := adapter.GetOrderStatus(ctx, job.Credentials, job.Symbol, job.ExchangeOrderID, job.ClientOrderID)
-	if recErr == nil && recResp != nil && recResp.Status != "" && recResp.ExchangeOrderID != "" && (job.ExchangeOrderID == "" || job.ExchangeOrderID == recResp.ExchangeOrderID) {
+	if recErr == nil && validResponse(recResp, job) {
 		res.ExchangeOrderID = recResp.ExchangeOrderID
 		res.FilledQuantity = recResp.FilledQty
 		res.AvgFillPrice = recResp.AvgFillPrice
+		res.FeeAsset = recResp.FeeAsset
 		res.FeeAmount = recResp.FeeAmount
 		res.Status = Status(recResp.Status)
 		now := time.Now().UTC()
@@ -378,4 +399,21 @@ func (p *WorkerPool) reconcileOnly(ctx context.Context, adapter exchanges.Exchan
 	}
 	res.WorkerLatencyMs = time.Since(workerStart).Milliseconds()
 	return res
+}
+
+func validResponse(resp *exchanges.OrderResponse, job Job) bool {
+	if resp == nil || resp.ExchangeOrderID == "" || (job.ExchangeOrderID != "" && job.ExchangeOrderID != resp.ExchangeOrderID) || (resp.ClientOrderID != "" && resp.ClientOrderID != job.ClientOrderID) || resp.FilledQty.IsNegative() || resp.FilledQty.GreaterThan(job.Quantity) || (resp.FilledQty.IsPositive() && !resp.AvgFillPrice.IsPositive()) {
+		return false
+	}
+	switch Status(resp.Status) {
+	case StatusFILLED:
+		return resp.FilledQty.IsPositive() && resp.FilledQty.Equal(job.Quantity)
+	case StatusPARTIALLY_FILLED:
+		return resp.FilledQty.IsPositive() && resp.FilledQty.LessThan(job.Quantity)
+	case StatusREJECTED, StatusACCEPTED, StatusSUBMITTED:
+		return resp.FilledQty.IsZero()
+	case StatusCANCELLED:
+		return true
+	}
+	return false
 }

@@ -67,6 +67,15 @@ type ValidationResult struct {
 // Validate performs all global and account-level risk checks before order dispatch.
 func Validate(global GlobalContext, acct AccountState, limits RiskLimits, order OrderCheckInput) ValidationResult {
 	var failures []string
+	if !order.Quantity.IsPositive() {
+		failures = append(failures, "INVALID_QUANTITY")
+	}
+	if order.MarketType != "SPOT" && order.MarketType != "FUTURES" {
+		failures = append(failures, "UNKNOWN_MARKET")
+	}
+	if !order.ReduceOnly && order.Side != "EXIT" && !order.ReferencePrice.IsPositive() {
+		failures = append(failures, "MISSING_REFERENCE_PRICE")
+	}
 
 	if global.GlobalEmergencyStop {
 		failures = append(failures, "GLOBAL_EMERGENCY_STOP_ACTIVE")
@@ -131,9 +140,7 @@ func Validate(global GlobalContext, acct AccountState, limits RiskLimits, order 
 	// Reduce-only / EXIT orders are allowed to reduce exposure even when entry limits are near capacity,
 	// unless account/emergency/permission checks failed above.
 	if !order.ReduceOnly && order.Side != "EXIT" && limits.RiskProtectionEnabled {
-		if order.Quantity.LessThanOrEqual(decimal.Zero) {
-			failures = append(failures, "INVALID_QUANTITY")
-		}
+
 		if limits.MaxQtyPerTrade.GreaterThan(decimal.Zero) && order.Quantity.GreaterThan(limits.MaxQtyPerTrade) {
 			failures = append(failures, "EXCEEDS_MAX_QTY_PER_TRADE")
 		}
