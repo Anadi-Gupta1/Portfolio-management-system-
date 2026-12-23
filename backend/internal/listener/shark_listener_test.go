@@ -153,6 +153,7 @@ func TestSharkMasterListener_MockSocketIOStreamIntegration(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 
+	var mu sync.Mutex
 	var capturedEngineIOPath string
 	var capturedConnectPacket string
 	var renewCalled bool
@@ -160,7 +161,9 @@ func TestSharkMasterListener_MockSocketIOStreamIntegration(t *testing.T) {
 	mux.HandleFunc("/v1/retail/listen-key", func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		if r.Method == http.MethodPut {
+			mu.Lock()
 			renewCalled = true
+			mu.Unlock()
 		}
 		_, _ = w.Write([]byte(`{"listenKey":"lk_integration_xyz"}`))
 	})
@@ -171,7 +174,9 @@ func TestSharkMasterListener_MockSocketIOStreamIntegration(t *testing.T) {
 		_, _ = w.Write([]byte(`[]`))
 	})
 	mux.HandleFunc("/socket.io/", func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
 		capturedEngineIOPath = r.URL.Path + "?" + r.URL.RawQuery
+		mu.Unlock()
 		conn, err := upgrader.Upgrade(w, r, nil)
 		if err != nil {
 			return
@@ -184,8 +189,11 @@ func TestSharkMasterListener_MockSocketIOStreamIntegration(t *testing.T) {
 		if err != nil {
 			return
 		}
-		capturedConnectPacket = string(pkt)
-		if capturedConnectPacket != "40/auth-stream/lk_integration_xyz," {
+		pktStr := string(pkt)
+		mu.Lock()
+		capturedConnectPacket = pktStr
+		mu.Unlock()
+		if pktStr != "40/auth-stream/lk_integration_xyz," {
 			return
 		}
 		// Send Socket.IO namespace ACK + PING + namespaced orderFilled event
@@ -205,7 +213,6 @@ func TestSharkMasterListener_MockSocketIOStreamIntegration(t *testing.T) {
 	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/auth-stream"
 	adapter := exchanges.NewSharkAdapter(srv.URL, 2*time.Second)
 
-	var mu sync.Mutex
 	var got []listener.DetectedMasterEvent
 	l := listener.NewSharkMasterListener(adapter, wsURL, logger, func(_ context.Context, evt listener.DetectedMasterEvent) {
 		mu.Lock()
@@ -222,8 +229,9 @@ func TestSharkMasterListener_MockSocketIOStreamIntegration(t *testing.T) {
 	for time.Now().Before(deadline) {
 		mu.Lock()
 		n := len(got)
+		rc := renewCalled
 		mu.Unlock()
-		if n > 0 && renewCalled {
+		if n > 0 && rc {
 			break
 		}
 		time.Sleep(25 * time.Millisecond)
@@ -231,16 +239,22 @@ func TestSharkMasterListener_MockSocketIOStreamIntegration(t *testing.T) {
 	st := l.Status()
 	l.Stop()
 
-	if !strings.HasPrefix(capturedEngineIOPath, "/socket.io/?") || !strings.Contains(capturedEngineIOPath, "EIO=4") || !strings.Contains(capturedEngineIOPath, "transport=websocket") {
-		t.Fatalf("expected Engine.IO v4 transport path /socket.io/?EIO=4&transport=websocket, got %q", capturedEngineIOPath)
+	mu.Lock()
+	eioPath := capturedEngineIOPath
+	connPkt := capturedConnectPacket
+	rc := renewCalled
+	mu.Unlock()
+
+	if !strings.HasPrefix(eioPath, "/socket.io/?") || !strings.Contains(eioPath, "EIO=4") || !strings.Contains(eioPath, "transport=websocket") {
+		t.Fatalf("expected Engine.IO v4 transport path /socket.io/?EIO=4&transport=websocket, got %q", eioPath)
 	}
-	if capturedConnectPacket != "40/auth-stream/lk_integration_xyz," {
-		t.Fatalf("expected Socket.IO namespace CONNECT 40/auth-stream/lk_integration_xyz,, got %q", capturedConnectPacket)
+	if connPkt != "40/auth-stream/lk_integration_xyz," {
+		t.Fatalf("expected Socket.IO namespace CONNECT 40/auth-stream/lk_integration_xyz,, got %q", connPkt)
 	}
 	if !st.TransportConnected || !st.NamespaceConnected || !st.PrivateEventReceived || !st.EventPersisted {
 		t.Fatalf("expected all connection lifecycle flags true, got %+v", st)
 	}
-	if !renewCalled {
+	if !rc {
 		t.Fatal("expected periodic PUT /v1/retail/listen-key renewal to be called")
 	}
 	mu.Lock()

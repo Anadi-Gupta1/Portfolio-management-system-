@@ -24,30 +24,31 @@ CREATE INDEX IF NOT EXISTS idx_execution_jobs_expired_lease
     ON execution_jobs (status, lease_expires_at)
     WHERE status IN ('CLAIMED', 'SUBMITTING');
 
--- 3. Durable execution_attempts table (survives crashes, preserves client_order_id)
-CREATE TABLE IF NOT EXISTS execution_attempts (
-    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    execution_job_id UUID NOT NULL REFERENCES execution_jobs(id) ON DELETE CASCADE,
-    organization_id UUID NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
-    client_account_id UUID NOT NULL REFERENCES client_accounts(id) ON DELETE CASCADE,
-    master_event_id TEXT,
-    client_order_id TEXT NOT NULL,
-    attempt_number INTEGER NOT NULL,
-    request_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
-    submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    exchange_order_id TEXT,
-    exchange_response JSONB,
-    error_message TEXT,
-    reconciliation_status TEXT NOT NULL DEFAULT 'PENDING',
-    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
-    UNIQUE (execution_job_id, attempt_number)
-);
+-- 3. Extend durable execution_attempts table (created in 001_initial_schema.sql)
+ALTER TABLE execution_attempts
+    ADD COLUMN IF NOT EXISTS organization_id UUID REFERENCES organizations(id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS client_account_id UUID REFERENCES client_accounts(id) ON DELETE CASCADE,
+    ADD COLUMN IF NOT EXISTS master_event_id TEXT,
+    ADD COLUMN IF NOT EXISTS client_order_id TEXT,
+    ADD COLUMN IF NOT EXISTS request_payload JSONB NOT NULL DEFAULT '{}'::jsonb,
+    ADD COLUMN IF NOT EXISTS submitted_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    ADD COLUMN IF NOT EXISTS exchange_order_id TEXT,
+    ADD COLUMN IF NOT EXISTS exchange_response JSONB,
+    ADD COLUMN IF NOT EXISTS reconciliation_status TEXT NOT NULL DEFAULT 'PENDING';
+
+ALTER TABLE execution_attempts
+    ALTER COLUMN worker_id SET DEFAULT 'worker',
+    ALTER COLUMN outcome SET DEFAULT 'PENDING';
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_execution_attempts_job_attempt
+    ON execution_attempts (execution_job_id, attempt_number);
 
 CREATE INDEX IF NOT EXISTS idx_execution_attempts_job_id
     ON execution_attempts (execution_job_id, attempt_number DESC);
 
 ALTER TABLE execution_attempts ENABLE ROW LEVEL SECURITY;
 
+DROP POLICY IF EXISTS execution_attempts_operator_only ON execution_attempts;
 CREATE POLICY execution_attempts_operator_only ON execution_attempts
     FOR ALL USING (app_is_org_operator(organization_id))
     WITH CHECK (app_is_org_operator(organization_id));

@@ -653,7 +653,15 @@ func (s *Service) HandleDetectedMasterEvent(ctx context.Context, evt listener.De
 
 	now := time.Now().UTC()
 	s.mu.Lock()
-	st := s.masterStates[orgID]
+	st, ok := s.masterStates[orgID]
+	if !ok {
+		st = MasterConnectionState{
+			OrganizationID:    orgID,
+			ExchangeCode:      "shark",
+			ReplicationPolicy: listener.PolicyOnFill,
+			AutoCopyEnabled:   true,
+		}
+	}
 	st.OrganizationID = orgID
 	st.LastEventAt = &now
 	s.masterStates[orgID] = st
@@ -1320,9 +1328,11 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 				}
 				s.mu.Lock()
 				if jr, ok := s.executions[tgt.JobID]; ok {
-					jr.Status = execution.StatusRECONCILIATION_REQUIRED
-					jr.ErrorCode = "CANCEL_STATUS_LOOKUP_FAILED"
-					jr.ErrorMessage = stErr.Error()
+					jrCopy := *jr
+					jrCopy.Status = execution.StatusRECONCILIATION_REQUIRED
+					jrCopy.ErrorCode = "CANCEL_STATUS_LOOKUP_FAILED"
+					jrCopy.ErrorMessage = stErr.Error()
+					s.executions[tgt.JobID] = &jrCopy
 				}
 				s.mu.Unlock()
 				continue
@@ -1360,7 +1370,9 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 			}
 			s.mu.Lock()
 			if jr, ok := s.executions[tgt.JobID]; ok {
-				jr.Status = execution.StatusCANCELLED
+				jrCopy := *jr
+				jrCopy.Status = execution.StatusCANCELLED
+				s.executions[tgt.JobID] = &jrCopy
 			}
 			s.mu.Unlock()
 			cancelledCount++
@@ -1383,7 +1395,9 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 		}
 		s.mu.Lock()
 		if jr, ok := s.executions[tgt.JobID]; ok {
-			jr.Status = execution.StatusCANCELLED
+			jrCopy := *jr
+			jrCopy.Status = execution.StatusCANCELLED
+			s.executions[tgt.JobID] = &jrCopy
 		}
 		s.mu.Unlock()
 		cancelledCount++
@@ -1499,31 +1513,21 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 			continue
 		}
 
-		creds := exchanges.Credentials{}
 		if s.repo != nil && s.repo.IsAvailable() {
-			dec, credExch, credErr := s.repo.LoadDecryptedCredentials(ctx, orgID, userID, role, acct.ID)
+			_, credExch, credErr := s.repo.LoadDecryptedCredentials(ctx, orgID, userID, role, acct.ID)
 			if credErr != nil || credExch != "shark" {
 				cmdResp.IneligibleCount++
 				continue
 			}
-			creds = exchanges.Credentials{
-				APIKey:     dec.APIKey,
-				APISecret:  dec.APISecret,
-				Passphrase: dec.Passphrase,
-			}
-		} else if s.cfg.TradingMode != config.ModeLive {
-			creds = exchanges.Credentials{APIKey: acct.APIKeyMasked, APISecret: "demo-secret"}
-		} else {
+		} else if s.cfg.TradingMode == config.ModeLive {
 			cmdResp.IneligibleCount++
 			continue
 		}
 
 		cmdResp.EligibleCount++
 		orderSide := req.Side
-		reduceOnly := req.ReduceOnly
 		if req.Side == "EXIT" {
 			orderSide = "SELL"
-			reduceOnly = true
 		}
 
 		jobID := uuid.NewSHA1(uuid.NameSpaceOID, []byte("job:"+orgID+":"+req.IdempotencyKey+":"+acct.ID)).String()
@@ -1634,7 +1638,8 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 
 func (s *Service) handleJobResult(res execution.JobResult) {
 	s.mu.Lock()
-	s.executions[res.JobID] = &res
+	resCopy := res
+	s.executions[res.JobID] = &resCopy
 	acct, hasAcct := s.accounts[res.AccountID]
 	orgID := ""
 	clientID := ""

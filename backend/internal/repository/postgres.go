@@ -1078,13 +1078,14 @@ func (r *PostgresRepository) RecordExecutionAttempt(
 		_, err := tx.Exec(ctx, `
 			INSERT INTO execution_attempts
 			(execution_job_id, organization_id, client_account_id, master_event_id, client_order_id, attempt_number,
-			 request_payload, submitted_at, exchange_order_id, exchange_response, error_message, reconciliation_status)
-			VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, $7, $8, NULLIF($9, ''), $10, NULLIF($11, ''), $12)
+			 worker_id, outcome, request_payload, submitted_at, exchange_order_id, exchange_response, error_message, reconciliation_status)
+			VALUES ($1, $2, $3, NULLIF($4, ''), $5, $6, 'worker', $12, $7, $8, NULLIF($9, ''), $10, NULLIF($11, ''), $12)
 			ON CONFLICT (execution_job_id, attempt_number) DO UPDATE
 			SET exchange_order_id = COALESCE(EXCLUDED.exchange_order_id, execution_attempts.exchange_order_id),
 			    exchange_response = COALESCE(EXCLUDED.exchange_response, execution_attempts.exchange_response),
 			    error_message = COALESCE(EXCLUDED.error_message, execution_attempts.error_message),
-			    reconciliation_status = EXCLUDED.reconciliation_status
+			    reconciliation_status = EXCLUDED.reconciliation_status,
+			    outcome = EXCLUDED.outcome
 		`, jobID, orgID, accountID, masterEventID, clientOrderID, attemptNum, reqJSON, submittedAt, exchangeOrderID, respJSON, errMsg, reconcileStatus)
 		return err
 	})
