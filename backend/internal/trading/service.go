@@ -712,7 +712,7 @@ func (s *Service) HandleDetectedMasterEvent(ctx context.Context, evt listener.De
 	// Preserve actual Side (BUY or SELL) and ReduceOnly flag separately — never convert every SELL into EXIT.
 	cmdReq := MasterCommandRequest{
 		IdempotencyKey:  evt.DedupKey,
-		ExchangeCode:    "shark",
+		ExchangeCode:    evt.ExchangeCode,
 		MarketType:      evt.MarketType,
 		Symbol:          evt.Symbol,
 		Side:            evt.Side,
@@ -944,6 +944,9 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 		}
 	}
 
+	if permStatus == "UNKNOWN" {
+		permStatus = "UNVERIFIED"
+	}
 	masked := security.MaskAPIKey(req.APIKey)
 	if s.repo != nil && s.repo.IsAvailable() {
 		savedMask, err := s.repo.SaveEncryptedCredentials(
@@ -990,6 +993,9 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 // VerifyClientPermissions records an explicit, auditable operator verification of a client's
 // exchange trading and withdrawal-restriction permissions when the exchange API does not expose them.
 func (s *Service) VerifyClientPermissions(ctx context.Context, orgID, actorUserID, actorRole, accountID, permStatus string, withdrawalDisabled bool) (*ClientAccount, error) {
+	if s.cfg.TradingMode == config.ModeLive {
+		return nil, fmt.Errorf("live permission evidence must come from the exchange")
+	}
 	if actorRole != "master_trader" && actorRole != "platform_admin" {
 		return nil, fmt.Errorf("operator role required to verify client permissions")
 	}
@@ -1050,6 +1056,7 @@ func (s *Service) RevokeClientAPI(ctx context.Context, orgID, actorUserID, actor
 func (s *Service) StartWorkers(ctx context.Context) {
 	s.pool.Start(ctx)
 	go s.runDurableJobRecoveryLoop(ctx)
+	go s.refreshAccounts(ctx)
 }
 
 func (s *Service) recordExecutionAttempt(rec execution.AttemptRecord) {
@@ -1090,7 +1097,7 @@ func (s *Service) runDurableJobRecoveryLoop(ctx context.Context) {
 				continue
 			}
 			// 1. Recover expired CLAIMED/SUBMITTING leases & RECONCILIATION_REQUIRED jobs (reconcile only, never blind resubmit)
-			recJobs, recErr := s.repo.ClaimExpiredOrReconcilableJobs(ctx, workerID, 16)
+			recJobs, recErr := s.repo.ClaimExpiredOrReconcilableJobs(ctx, workerID, string(s.cfg.TradingMode), 16)
 			if recErr != nil {
 				s.logger.Warn("claim_reconcilable_jobs_failed", "error", recErr)
 			} else {
@@ -1100,13 +1107,13 @@ func (s *Service) runDurableJobRecoveryLoop(ctx context.Context) {
 			}
 
 			// 2. Claim QUEUED or retryable FAILED jobs
-			jobs, err := s.repo.ClaimQueuedExecutionJobs(ctx, workerID, 16)
+			jobs, err := s.repo.ClaimQueuedExecutionJobs(ctx, workerID, string(s.cfg.TradingMode), 16)
 			if err != nil {
 				s.logger.Warn("claim_execution_jobs_failed", "error", err)
 				continue
 			}
 			for _, j := range jobs {
-				s.enqueueClaimedJob(ctx, j, execution.StatusSUBMITTING)
+				s.enqueueClaimedJob(ctx, j, execution.StatusCLAIMED)
 			}
 		}
 	}
@@ -1120,18 +1127,24 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 	if acct == nil {
 		_ = s.repo.UpdateExecutionJobLifecycle(ctx, j.OrganizationID, owner, j.ID, string(execution.StatusRECONCILIATION_REQUIRED),
 			j.ExchangeOrderID, decimal.Zero, decimal.Zero, j.RequestedQuantity, decimal.Zero,
-			"CLIENT_ACCOUNT_MISSING", "Client account not found during worker dispatch", "REQUIRED", nil, nil)
+			"CLIENT_ACCOUNT_MISSING", "Client account not found during worker dispatch", "REQUIRED", nil, nil, j.LeaseExpiresAt)
 		return
 	}
-	dec, _, credErr := s.repo.LoadDecryptedCredentials(ctx, j.OrganizationID, owner, "master_trader", acct.ID)
-	if credErr != nil {
+	dec, exchange, credErr := s.repo.LoadDecryptedCredentials(ctx, j.OrganizationID, owner, "master_trader", acct.ID)
+	if credErr != nil || exchange != j.ExchangeCode {
 		_ = s.repo.UpdateExecutionJobLifecycle(ctx, j.OrganizationID, owner, j.ID, string(execution.StatusFAILED),
 			j.ExchangeOrderID, decimal.Zero, decimal.Zero, j.RequestedQuantity, decimal.Zero,
-			"CREDENTIAL_LOAD_FAILED", credErr.Error(), "FAILED", nil, nil)
+			"CREDENTIAL_LOAD_FAILED", "Unable to load credentials", "FAILED", nil, nil, j.LeaseExpiresAt)
 		return
 	}
 	creds := exchanges.Credentials{APIKey: dec.APIKey, APISecret: dec.APISecret, Passphrase: dec.Passphrase}
 	ok := s.pool.Enqueue(execution.Job{
+		BeforeSubmit: func(ctx context.Context) error {
+			if s.IsOrgEmergencyStop(j.OrganizationID) || (s.cfg.TradingMode == config.ModeLive && !s.cfg.LiveTradingEnabled) {
+				return fmt.Errorf("stopped")
+			}
+			return s.repo.BeginSubmission(ctx, j, owner, string(s.cfg.TradingMode), dec.Revision)
+		},
 		ID:              j.ID,
 		OrganizationID:  j.OrganizationID,
 		MasterTradeID:   j.MasterTradeID,
@@ -1158,7 +1171,7 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 		// Explicit enqueue failure handling: release lease and mark FAILED so it is retried safely
 		_ = s.repo.UpdateExecutionJobLifecycle(ctx, j.OrganizationID, owner, j.ID, string(execution.StatusFAILED),
 			j.ExchangeOrderID, decimal.Zero, decimal.Zero, j.RequestedQuantity, decimal.Zero,
-			"WORKER_QUEUE_FULL", "Worker pool queue full; scheduled for retry", "NONE", nil, nil)
+			"WORKER_QUEUE_FULL", "Worker pool queue full; scheduled for retry", "NONE", nil, nil, j.LeaseExpiresAt)
 	}
 }
 
@@ -1295,7 +1308,7 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 						now := time.Now().UTC()
 						_ = s.repo.UpdateExecutionJobLifecycle(ctx, orgID, masterUserID, tgt.JobID, string(execution.StatusFILLED),
 							exchOrdID, stResp.FilledQty, stResp.AvgFillPrice, decimal.Zero, stResp.FeeAmount,
-							"", "", "RECONCILED_FILLED", &now, &now)
+							"", "", "RECONCILED_FILLED", &now, &now, nil)
 					}
 					continue
 				}
@@ -1362,7 +1375,9 @@ func (s *Service) SetGlobalEmergencyStop(orgID, userID, role string, active bool
 		}
 	}
 	s.mu.Lock()
-	s.globalEmergencyStop = active
+	if orgID == "" {
+		s.globalEmergencyStop = active
+	}
 	if orgID != "" {
 		s.orgEmergencyStop[orgID] = active
 	}
@@ -1413,7 +1428,8 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 	accts := make([]*ClientAccount, 0, len(s.accounts))
 	for _, a := range s.accounts {
 		if a.OrganizationID == orgID {
-			accts = append(accts, a)
+			snapshot := *a
+			accts = append(accts, &snapshot)
 		}
 	}
 	s.mu.RUnlock()
@@ -1668,7 +1684,7 @@ func (s *Service) handleJobResult(res execution.JobResult) {
 		_ = s.repo.UpdateExecutionJobLifecycle(
 			context.Background(), orgID, masterOwner, res.JobID, string(res.Status),
 			res.ExchangeOrderID, res.FilledQuantity, res.AvgFillPrice, remaining, res.FeeAmount,
-			res.ErrorCode, res.ErrorMessage, reconcileSt, res.FillTime, completedAt,
+			res.ErrorCode, res.ErrorMessage, reconcileSt, res.FillTime, completedAt, res.Lease,
 		)
 		if masterOwner != "" {
 			_ = s.repo.PersistLatency(context.Background(), orgID, masterOwner, "master_trader",
@@ -1686,6 +1702,8 @@ func (s *Service) handleJobResult(res execution.JobResult) {
 
 func (s *Service) computeAccountQty(acct *ClientAccount, req MasterCommandRequest, refPrice decimal.Decimal) decimal.Decimal {
 	if req.Side == "EXIT" {
+		s.mu.RLock()
+		defer s.mu.RUnlock()
 		posKey := acct.ID + ":" + req.Symbol + ":default"
 		if pos, ok := s.positions[posKey]; ok && pos.Status == "OPEN" {
 			return pos.Quantity
@@ -1855,7 +1873,7 @@ func (s *Service) ListLatency(orgID string) []LatencyRecord {
 	defer s.mu.RUnlock()
 	out := make([]LatencyRecord, 0)
 	for _, l := range s.latencyRecords {
-		if l.MasterTradeID != "" {
+		if e := s.executions[l.JobID]; e != nil && s.accounts[e.AccountID] != nil && s.accounts[e.AccountID].OrganizationID == orgID {
 			// Scope via account lookup when available
 			out = append(out, l)
 		}

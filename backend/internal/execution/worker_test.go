@@ -29,7 +29,7 @@ func TestWorkerPool_ReconciliationRequiredNeverCallsPlaceOrder(t *testing.T) {
 			placeCalls++
 			mu.Unlock()
 			_, _ = w.Write([]byte(`{"orderId":"should-not-happen","status":"FILLED"}`))
-		case "/v1/order/order-history":
+		case "/v1/order/ord-rec-1":
 			mu.Lock()
 			statusCalls++
 			mu.Unlock()
@@ -54,7 +54,7 @@ func TestWorkerPool_ReconciliationRequiredNeverCallsPlaceOrder(t *testing.T) {
 	defer pool.Stop()
 
 	pool.Enqueue(execution.Job{
-		ID:            "job-rec-1",
+		ID: "job-rec-1", ExchangeOrderID: "ord-rec-1",
 		AccountID:     "acct-1",
 		ExchangeCode:  "shark",
 		Symbol:        "BTC/USDT",

@@ -230,7 +230,7 @@ func (r *PostgresRepository) LoadOrgClientAccounts(ctx context.Context, orgID, a
 				ca.id, ca.organization_id, ca.client_id, c.display_name, e.code,
 				ca.account_label, ca.account_status, aec.connection_status,
 				COALESCE(eec.api_key_masked, ''), aec.api_permission_status, aec.withdrawal_disabled_verified,
-				ap.automated_trading_enabled, ap.copy_master_buy, ap.copy_master_sell, ap.copy_master_exit,
+				(ap.automated_trading_enabled AND NOT ap.operator_paused), ap.copy_master_buy, ap.copy_master_sell, ap.copy_master_exit,
 				ap.allow_spot_trading, ap.allow_derivatives_trading,
 				ats.sizing_mode, ats.fixed_quantity::text, ats.master_multiplier::text, ats.allocation_percentage::text,
 				ca.available_balance::text,
@@ -408,6 +408,7 @@ func (r *PostgresRepository) LoadDecryptedCredentials(ctx context.Context, orgID
 	if err != nil {
 		return nil, "", err
 	}
+	payload.Revision = env.KeyVersion
 	return payload, exchangeCode, nil
 }
 
@@ -792,8 +793,8 @@ func (r *PostgresRepository) PersistCopyCommandAndJobs(
 			jobIdemp := idempotencyKey + ":" + j.AccountID
 			_, err := tx.Exec(ctx,
 				`INSERT INTO execution_jobs
-				 (id, organization_id, master_trade_id, master_event_id, client_account_id, exchange_id, idempotency_key, client_order_id, trading_mode, market_type, symbol, side, order_type, reduce_only, requested_quantity, remaining_quantity, limit_price, status)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::numeric, $15::numeric, $16::numeric, 'QUEUED')
+				 (id, organization_id, master_trade_id, master_event_id, client_account_id, exchange_id, idempotency_key, client_order_id, trading_mode, market_type, symbol, side, order_type, reduce_only, requested_quantity, remaining_quantity, limit_price, status,credential_revision)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::numeric, $15::numeric, $16::numeric, 'QUEUED',(SELECT key_version FROM encrypted_exchange_credentials WHERE client_account_id=$5 AND is_active))
 				 ON CONFLICT (idempotency_key) DO NOTHING`,
 				j.JobID, orgID, authoritativeMasterID, idempotencyKey, j.AccountID, exchID,
 				jobIdemp, j.ClientOrderID, tradingMode, marketType, symbol, jobSide, orderType, j.ReduceOnly, j.Qty.String(), limitStr,
@@ -913,7 +914,7 @@ type ClaimedExecutionJob struct {
 // ClaimQueuedExecutionJobs atomically claims QUEUED or retryable FAILED execution_jobs using
 // SELECT ... FOR UPDATE SKIP LOCKED with a 30-second worker lease.
 // RECONCILIATION_REQUIRED and expired CLAIMED/SUBMITTING jobs are NEVER claimed here for blind resubmission.
-func (r *PostgresRepository) ClaimQueuedExecutionJobs(ctx context.Context, workerID string, limit int) ([]ClaimedExecutionJob, error) {
+func (r *PostgresRepository) ClaimQueuedExecutionJobs(ctx context.Context, workerID, mode string, limit int) ([]ClaimedExecutionJob, error) {
 	if !r.IsAvailable() {
 		return nil, nil
 	}
@@ -931,7 +932,7 @@ func (r *PostgresRepository) ClaimQueuedExecutionJobs(ctx context.Context, worke
 		WITH next_jobs AS (
 			SELECT ej.id
 			FROM execution_jobs ej
-			WHERE (ej.status = 'QUEUED'
+			WHERE ej.trading_mode=$3 AND ej.submitted_at IS NULL AND (ej.status = 'QUEUED' OR (ej.status='CLAIMED' AND ej.lease_expires_at<now())
 			       OR (ej.status = 'FAILED'
 			           AND ej.attempt_count < ej.max_attempts
 			           AND (ej.next_retry_at IS NULL OR ej.next_retry_at <= NOW())))
@@ -946,8 +947,7 @@ func (r *PostgresRepository) ClaimQueuedExecutionJobs(ctx context.Context, worke
 		    locked_at = NOW(),
 		    claimed_at = NOW(),
 		    lease_expires_at = NOW() + INTERVAL '30 seconds',
-		    attempt_count = ej.attempt_count + 1,
-		    submitted_at = COALESCE(ej.submitted_at, NOW())
+		    attempt_count = ej.attempt_count + 1
 		FROM next_jobs nj
 		JOIN exchanges e ON TRUE
 		WHERE ej.id = nj.id AND e.id = ej.exchange_id
@@ -955,7 +955,7 @@ func (r *PostgresRepository) ClaimQueuedExecutionJobs(ctx context.Context, worke
 		          e.code, ej.client_order_id, COALESCE(ej.exchange_order_id, ''),
 		          ej.symbol, ej.market_type, ej.side, ej.order_type, ej.reduce_only,
 		          ej.requested_quantity::text, ej.limit_price::text, ej.status, ej.attempt_count, ej.lease_expires_at
-	`, limit, workerID)
+	`, limit, workerID, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -992,7 +992,7 @@ func (r *PostgresRepository) ClaimQueuedExecutionJobs(ctx context.Context, worke
 
 // ClaimExpiredOrReconcilableJobs claims jobs with expired CLAIMED/SUBMITTING leases or RECONCILIATION_REQUIRED
 // status so they can be safely reconciled against the exchange (never blindly resubmitted).
-func (r *PostgresRepository) ClaimExpiredOrReconcilableJobs(ctx context.Context, workerID string, limit int) ([]ClaimedExecutionJob, error) {
+func (r *PostgresRepository) ClaimExpiredOrReconcilableJobs(ctx context.Context, workerID, mode string, limit int) ([]ClaimedExecutionJob, error) {
 	if !r.IsAvailable() {
 		return nil, nil
 	}
@@ -1010,10 +1010,10 @@ func (r *PostgresRepository) ClaimExpiredOrReconcilableJobs(ctx context.Context,
 		WITH next_rec AS (
 			SELECT ej.id
 			FROM execution_jobs ej
-			WHERE (ej.status IN ('CLAIMED', 'SUBMITTING') AND ej.lease_expires_at IS NOT NULL AND ej.lease_expires_at < NOW())
-			   OR (ej.status = 'RECONCILIATION_REQUIRED' AND (ej.next_retry_at IS NULL OR ej.next_retry_at <= NOW())
-			       AND (ej.lease_expires_at IS NULL OR ej.lease_expires_at < NOW()))
-			ORDER BY ej.updated_at ASC
+			WHERE ej.trading_mode=$3 AND (ej.status IN ('SUBMITTING','SUBMITTED','ACCEPTED','PARTIALLY_FILLED','UNKNOWN','RECONCILIATION_REQUIRED')
+ OR (ej.status IN ('CLAIMED','FAILED') AND ej.submitted_at IS NOT NULL))
+ AND (ej.next_retry_at IS NULL OR ej.next_retry_at<=now()) AND (ej.lease_expires_at IS NULL OR ej.lease_expires_at<now())
+ ORDER BY ej.updated_at ASC
 			FOR UPDATE SKIP LOCKED
 			LIMIT $1
 		)
@@ -1030,7 +1030,7 @@ func (r *PostgresRepository) ClaimExpiredOrReconcilableJobs(ctx context.Context,
 		          e.code, ej.client_order_id, COALESCE(ej.exchange_order_id, ''),
 		          ej.symbol, ej.market_type, ej.side, ej.order_type, ej.reduce_only,
 		          ej.requested_quantity::text, ej.limit_price::text, ej.status, ej.attempt_count, ej.lease_expires_at
-	`, limit, workerID)
+	`, limit, workerID, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -1109,7 +1109,7 @@ func (r *PostgresRepository) UpdateExecutionJobLifecycle(
 	orgID, actorUserID, jobID, status, exchangeOrderID string,
 	filledQty, avgFillPrice, remainingQty, feeAmount decimal.Decimal,
 	errCode, errMsg, reconciliationStatus string,
-	ackAt, completedAt *time.Time,
+	ackAt, completedAt *time.Time, lease *time.Time,
 ) error {
 	if !r.IsAvailable() || jobID == "" {
 		return nil
@@ -1122,18 +1122,18 @@ func (r *PostgresRepository) UpdateExecutionJobLifecycle(
 	}
 	return r.db.WithTenantTx(ctx, actorUserID, orgID, "master_trader", func(tx pgx.Tx) error {
 		var nextRetry *time.Time
-		if status == "FAILED" || status == "RECONCILIATION_REQUIRED" {
+		if status == "ACCEPTED" || status == "UNKNOWN" || status == "SUBMITTED" || status == "PARTIALLY_FILLED" || status == "FAILED" || status == "RECONCILIATION_REQUIRED" {
 			t := time.Now().UTC().Add(5 * time.Second)
 			nextRetry = &t
 		}
-		_, err := tx.Exec(ctx,
+		tag, err := tx.Exec(ctx,
 			`UPDATE execution_jobs
 			 SET status = $2,
 			     exchange_order_id = COALESCE(NULLIF($3, ''), exchange_order_id),
-			     filled_quantity = $4::numeric,
-			     average_fill_price = $5::numeric,
-			     remaining_quantity = $6::numeric,
-			     fee_amount = $7::numeric,
+			     filled_quantity = CASE WHEN $2='RECONCILIATION_REQUIRED' THEN filled_quantity ELSE $4::numeric END,
+			     average_fill_price = CASE WHEN $2='RECONCILIATION_REQUIRED' THEN average_fill_price ELSE $5::numeric END,
+			     remaining_quantity = CASE WHEN $2='RECONCILIATION_REQUIRED' THEN remaining_quantity ELSE $6::numeric END,
+			     fee_amount = CASE WHEN $2='RECONCILIATION_REQUIRED' THEN fee_amount ELSE $7::numeric END,
 			     error_code = NULLIF($8, ''),
 			     error_message = NULLIF($9, ''),
 			     reconciliation_status = COALESCE(NULLIF($10, ''), reconciliation_status),
@@ -1144,11 +1144,15 @@ func (r *PostgresRepository) UpdateExecutionJobLifecycle(
 			     locked_by = NULL,
 			     locked_at = NULL,
 			     lease_expires_at = NULL
-			 WHERE id = $1 AND organization_id = $14`,
+			 WHERE id = $1 AND organization_id = $14 AND status NOT IN ('FILLED','CANCELLED','REJECTED')
+ AND (($15::timestamptz IS NULL AND lease_expires_at IS NULL) OR (lease_expires_at=$15 AND lease_expires_at>clock_timestamp())) AND ($4::numeric>=filled_quantity OR $2='RECONCILIATION_REQUIRED')`,
 			jobID, status, exchangeOrderID,
 			filledQty.String(), avgFillPrice.String(), remainingQty.String(), feeAmount.String(),
-			errCode, errMsg, reconciliationStatus, ackAt, completedAt, nextRetry, orgID,
+			errCode, errMsg, reconciliationStatus, ackAt, completedAt, nextRetry, orgID, lease,
 		)
+		if err == nil && tag.RowsAffected() != 1 {
+			return fmt.Errorf("stale execution update")
+		}
 		return err
 	})
 }
@@ -1330,4 +1334,28 @@ func binding(format int, purpose, org, account, owner, exchange string, revision
 	}
 	b, _ := json.Marshal([]any{format, purpose, org, account, owner, exchange, revision})
 	return b
+}
+
+func (r *PostgresRepository) SaveRefresh(ctx context.Context, org, owner, id string, revision int, status, permission string, safe bool, available, locked decimal.Decimal) error {
+	return r.db.WithTenantTx(ctx, owner, org, "master_trader", func(tx pgx.Tx) error {
+		var account string
+		if err := tx.QueryRow(ctx, `select id from client_accounts where id=$1 and organization_id=$2 for update`, id, org).Scan(&account); err != nil {
+			return err
+		}
+		tag, err := tx.Exec(ctx, `UPDATE account_exchange_connections x SET connection_status=$3,api_permission_status=$4,withdrawal_disabled_verified=$5,
+ verified_revision=CASE WHEN $3='CONNECTED' AND $4='READ_TRADE' AND $5 THEN $6::int END,
+ last_successful_sync_at=CASE WHEN $3='CONNECTED' THEN now() ELSE last_successful_sync_at END,
+ last_error_code=CASE WHEN $3='ERROR' THEN 'SYNC_FAILED' END
+ FROM encrypted_exchange_credentials k WHERE x.client_account_id=$1 AND x.organization_id=$2 AND k.client_account_id=x.client_account_id AND k.organization_id=x.organization_id AND k.exchange_id=x.exchange_id AND k.is_active AND k.key_version=$6`, id, org, status, permission, safe, revision)
+		if err != nil {
+			return err
+		}
+		if tag.RowsAffected() != 1 {
+			return fmt.Errorf("credential revision changed")
+		}
+		if status == "CONNECTED" {
+			_, err = tx.Exec(ctx, `update client_accounts set available_balance=$2,locked_balance=$3,last_sync_at=now() where id=$1`, id, available.String(), locked.String())
+		}
+		return err
+	})
 }

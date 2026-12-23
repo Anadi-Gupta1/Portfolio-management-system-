@@ -36,7 +36,7 @@ func NewSharkAdapter(baseURL string, timeout time.Duration) *SharkAdapter {
 		baseURL: strings.TrimRight(baseURL, "/"),
 		wsURL:   "wss://fawss-uds.sharkexchange.in/auth-stream",
 		httpClient: &http.Client{
-			Timeout: timeout,
+			Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
 		nowFn: func() time.Time { return time.Now().UTC() },
 	}
@@ -58,9 +58,9 @@ func (s *SharkAdapter) Capabilities() Capabilities {
 		SupportsMarketOrders:   true,
 		SupportsLimitOrders:    true,
 		SupportsReduceOnly:     true,
-		SupportsClientOrderID:  true,
+		SupportsClientOrderID:  false,
 		SupportsPrivateWS:      true,
-		SupportsFundingHistory: true,
+		SupportsFundingHistory: false,
 	}
 }
 
@@ -142,6 +142,9 @@ func (s *SharkAdapter) execHTTP(req *http.Request) ([]byte, int, error) {
 	}
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		return respBytes, resp.StatusCode, ErrAuthFailed
+	}
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 || resp.StatusCode >= 500 || resp.StatusCode == 408 {
+		return nil, resp.StatusCode, ErrTimeoutUnknown
 	}
 	return respBytes, resp.StatusCode, nil
 }
@@ -369,30 +372,22 @@ func (s *SharkAdapter) ValidateCredentials(ctx context.Context, creds Credential
 }
 
 func (s *SharkAdapter) GetBalances(ctx context.Context, creds Credentials) ([]Balance, error) {
-	raw, status, err := s.doSignedGET(ctx, creds, "/v1/wallet/balances", nil)
+	raw, status, err := s.doSignedGET(ctx, creds, "/v1/wallet/futures-wallet/details", url.Values{"marginAsset": {"USDT"}})
 	if err != nil {
 		return nil, err
 	}
 	if status >= 400 {
 		return nil, fmt.Errorf("shark balance fetch failed with HTTP %d", status)
 	}
-	var parsed struct {
-		Data []struct {
-			Asset     string `json:"asset"`
-			Available string `json:"available"`
-			Locked    string `json:"locked"`
-		} `json:"data"`
+	var wallet struct {
+		MarginAsset      string
+		AvailableBalance *decimal.Decimal
+		LockedBalance    decimal.Decimal
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, err
+	if json.Unmarshal(raw, &wallet) != nil || wallet.MarginAsset != "USDT" || wallet.AvailableBalance == nil || wallet.AvailableBalance.IsNegative() {
+		return nil, ErrUnsupportedOperation
 	}
-	out := make([]Balance, 0, len(parsed.Data))
-	for _, b := range parsed.Data {
-		avail, _ := decimal.NewFromString(b.Available)
-		locked, _ := decimal.NewFromString(b.Locked)
-		out = append(out, Balance{Asset: b.Asset, Available: avail, Locked: locked})
-	}
-	return out, nil
+	return []Balance{{Asset: wallet.MarginAsset, Available: *wallet.AvailableBalance, Locked: wallet.LockedBalance}}, nil
 }
 
 func (s *SharkAdapter) GetTicker(ctx context.Context, symbol string) (*Ticker, error) {
@@ -428,16 +423,14 @@ func (s *SharkAdapter) PlaceOrder(ctx context.Context, creds Credentials, req Or
 	}
 	start := time.Now()
 	payload := map[string]any{
-		"symbol":        strings.ReplaceAll(req.Symbol, "/", ""),
-		"side":          req.Side,
-		"type":          req.OrderType,
-		"quantity":      req.Quantity.String(),
-		"clientOrderId": req.ClientOrderID,
-		"reduceOnly":    req.ReduceOnly,
-		"marketType":    req.MarketType,
+		"symbol":   strings.ReplaceAll(req.Symbol, "/", ""),
+		"side":     req.Side,
+		"type":     req.OrderType,
+		"quantity": json.Number(req.Quantity.String()), "placeType": "ORDER_FORM", "marginAsset": "USDT",
+		"reduceOnly": req.ReduceOnly,
 	}
 	if req.Price != nil {
-		payload["price"] = req.Price.String()
+		payload["price"] = json.Number(req.Price.String())
 	}
 	if req.PositionID != "" {
 		payload["placeType"] = "POSITION"
@@ -453,71 +446,59 @@ func (s *SharkAdapter) PlaceOrder(ctx context.Context, creds Credentials, req Or
 		return nil, fmt.Errorf("%w: HTTP %d", ErrOrderRejected, status)
 	}
 
-	var parsed struct {
-		OrderID     string `json:"orderId"`
-		Status      string `json:"status"`
-		ExecutedQty string `json:"executedQty"`
-		AvgPrice    string `json:"avgPrice"`
-		Fee         string `json:"fee"`
-		FeeAsset    string `json:"feeAsset"`
-	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, fmt.Errorf("%w: decode order response", ErrTimeoutUnknown)
-	}
-	filled, _ := decimal.NewFromString(parsed.ExecutedQty)
-	avgPx, _ := decimal.NewFromString(parsed.AvgPrice)
-	fee, _ := decimal.NewFromString(parsed.Fee)
-
-	return &OrderResponse{
-		ExchangeOrderID: parsed.OrderID,
-		ClientOrderID:   req.ClientOrderID,
-		Status:          normalizeSharkStatus(parsed.Status),
-		FilledQty:       filled,
-		AvgFillPrice:    avgPx,
-		FeeAmount:       fee,
-		FeeAsset:        parsed.FeeAsset,
-		AckLatencyMs:    ackMs,
-		ExchangeTime:    s.nowFn(),
-	}, nil
-}
-
-func (s *SharkAdapter) GetOrderStatus(ctx context.Context, creds Credentials, symbol, exchangeOrderID, clientOrderID string) (*OrderResponse, error) {
-	params := url.Values{}
-	if symbol != "" {
-		params.Set("symbol", strings.ReplaceAll(symbol, "/", ""))
-	}
-	if exchangeOrderID != "" {
-		params.Set("orderId", exchangeOrderID)
-	}
-	if clientOrderID != "" {
-		params.Set("clientOrderId", clientOrderID)
-	}
-	raw, status, err := s.doSignedGET(ctx, creds, "/v1/order/order-history", params)
+	resp, err := parseOrder(raw, req.ClientOrderID)
 	if err != nil {
 		return nil, err
 	}
-	if status >= 400 {
-		return nil, fmt.Errorf("shark order status failed: HTTP %d", status)
+	resp.AckLatencyMs = ackMs
+	return resp, nil
+}
+
+func parseOrder(raw []byte, local string) (*OrderResponse, error) {
+	var v struct {
+		ID           string `json:"clientOrderId"`
+		LegacyID     string `json:"orderId"`
+		Status       string
+		Filled       decimal.Decimal `json:"filledAmount"`
+		LegacyFilled decimal.Decimal `json:"executedQty"`
+		Avg          decimal.Decimal `json:"avgPrice"`
+		Fee          decimal.Decimal
+		FeeAsset     string
+		Time         int64
 	}
-	var parsed struct {
-		OrderID     string `json:"orderId"`
-		Status      string `json:"status"`
-		ExecutedQty string `json:"executedQty"`
-		AvgPrice    string `json:"avgPrice"`
+	if json.Unmarshal(raw, &v) != nil {
+		return nil, ErrTimeoutUnknown
 	}
-	if err := json.Unmarshal(raw, &parsed); err != nil {
-		return nil, err
+	if v.ID == "" {
+		v.ID = v.LegacyID
 	}
-	filled, _ := decimal.NewFromString(parsed.ExecutedQty)
-	avgPx, _ := decimal.NewFromString(parsed.AvgPrice)
-	return &OrderResponse{
-		ExchangeOrderID: parsed.OrderID,
-		ClientOrderID:   clientOrderID,
-		Status:          normalizeSharkStatus(parsed.Status),
-		FilledQty:       filled,
-		AvgFillPrice:    avgPx,
-		ExchangeTime:    s.nowFn(),
-	}, nil
+	if v.Filled.IsZero() {
+		v.Filled = v.LegacyFilled
+	}
+	status := normalizeSharkStatus(v.Status)
+	if v.ID == "" || status == "UNKNOWN" || v.Filled.IsNegative() || ((status == "FILLED" || status == "PARTIALLY_FILLED") && (!v.Filled.IsPositive() || !v.Avg.IsPositive())) {
+		return nil, ErrTimeoutUnknown
+	}
+	out := &OrderResponse{ExchangeOrderID: v.ID, ClientOrderID: local, Status: status, FilledQty: v.Filled, AvgFillPrice: v.Avg, FeeAmount: v.Fee, FeeAsset: v.FeeAsset}
+	if v.Time > 0 {
+		out.ExchangeTime = time.UnixMilli(v.Time).UTC()
+	}
+	return out, nil
+}
+
+func (s *SharkAdapter) GetOrderStatus(ctx context.Context, creds Credentials, symbol, exchangeOrderID, clientOrderID string) (*OrderResponse, error) {
+	if exchangeOrderID == "" || strings.ContainsAny(exchangeOrderID, "/?#") || exchangeOrderID == "." || exchangeOrderID == ".." {
+		return nil, ErrTimeoutUnknown
+	}
+	raw, status, err := s.doSignedGET(ctx, creds, "/v1/order/"+url.PathEscape(exchangeOrderID), nil)
+	if err != nil || status != 200 {
+		return nil, ErrTimeoutUnknown
+	}
+	resp, err := parseOrder(raw, clientOrderID)
+	if err != nil || resp.ExchangeOrderID != exchangeOrderID {
+		return nil, ErrTimeoutUnknown
+	}
+	return resp, nil
 }
 
 func (s *SharkAdapter) GetOpenOrders(ctx context.Context, creds Credentials, symbol string) ([]OrderResponse, error) {
@@ -637,7 +618,9 @@ func normalizeSharkStatus(raw string) string {
 		return "REJECTED"
 	case "CANCELLED", "CANCELED":
 		return "CANCELLED"
-	default:
+	case "ACCEPTED", "NEW", "OPEN", "PENDING":
 		return "ACCEPTED"
+	default:
+		return "UNKNOWN"
 	}
 }

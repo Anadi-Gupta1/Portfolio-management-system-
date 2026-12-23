@@ -1,0 +1,130 @@
+package repository
+
+import (
+	"context"
+	"encoding/base64"
+	"github.com/golang-jwt/jwt/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
+	"github.com/trading-platform/backend/internal/config"
+	"github.com/trading-platform/backend/internal/database"
+	"github.com/trading-platform/backend/internal/middleware"
+	"github.com/trading-platform/backend/internal/security"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"strings"
+	"testing"
+	"time"
+)
+
+// Use a fresh local database for each run. This test commits queue claims.
+func TestDurableRecovery(t *testing.T) {
+	if !strings.HasPrefix(os.Getenv("APEX_TEST_DB"), "apex_") || os.Getenv("PGDATABASE") != os.Getenv("APEX_TEST_DB") || !strings.HasPrefix(os.Getenv("PGHOST"), "/") {
+		t.Skip("requires disposable local PostgreSQL")
+	}
+	ctx := context.Background()
+	check := func(err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	pool, err := pgxpool.New(ctx, "")
+	check(err)
+	defer pool.Close()
+	db := &database.DB{Pool: pool}
+	exec := func(sql string, args ...any) { t.Helper(); _, err := pool.Exec(ctx, sql, args...); check(err) }
+	org, master, client := uuid.NewString(), uuid.NewString(), uuid.NewString()
+	exec("insert into organizations(id,name,slug,trading_mode) values($1,'fixture',$2,'PAPER')", org, org)
+	for role, user := range map[string]string{"master_trader": master, "client": client} {
+		exec("insert into profiles(id,email,full_name) values($1,$2,'fixture')", user, user+"@example.invalid")
+		exec("insert into organization_members(organization_id,user_id,role_id) select $1,$2,id from roles where name=$3", org, user, role)
+	}
+	auth := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte(`{"id":"` + master + `"}`)) }))
+	defer auth.Close()
+	cfg := &config.Config{TradingMode: config.ModePaper, AuthURL: auth.URL, AuthKey: "fixture"}
+	login := func(aal, tenant string) error {
+		tok := jwt.NewWithClaims(jwt.SigningMethodHS256, jwt.MapClaims{"sub": master, "iss": auth.URL + "/auth/v1", "exp": time.Now().Add(time.Minute).Unix(), "role": "authenticated", "aal": aal})
+		token, err := tok.SignedString([]byte("fixture"))
+		check(err)
+		_, err = middleware.Session(ctx, cfg, db, token, tenant)
+		return err
+	}
+	check(login("aal2", org))
+	if login("aal1", org) == nil || login("aal2", uuid.NewString()) == nil {
+		t.Fatal("unauthorized session")
+	}
+	enc, err := security.NewEnvelopeEncryptor(base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	check(err)
+	repo := NewPostgresRepository(db, enc)
+	payload := security.CredentialPayload{APIKey: "fixture-only", APISecret: "fixture"}
+	_, _, err = repo.SaveMasterConnection(ctx, org, master, "master_trader", "shark", payload, "READ_ONLY", false, "ON_FILL")
+	check(err)
+	_, _, err = repo.LoadMasterCredentials(ctx, org, master, "master_trader")
+	check(err)
+	one := decimal.NewFromInt(1)
+	account, err := repo.CreateClientWithAccount(ctx, CreateClientInput{OrgID: org, ActorUserID: master, ActorRole: "master_trader", ClientCode: "fixture", DisplayName: "test", Email: client + "@example.invalid", ExchangeCode: "shark", SizingMode: "MASTER_MULTIPLIER", MasterMultiplier: one, MaxQtyPerTrade: one, MaxOrderValue: decimal.NewFromInt(100), MaxLeverage: 1})
+	check(err)
+	id := account.AccountID
+	_, err = repo.SaveEncryptedCredentials(ctx, org, client, "client", id, "shark", payload, "READ_TRADE", true, decimal.NewFromInt(100))
+	check(err)
+	key, _, err := repo.LoadDecryptedCredentials(ctx, org, master, "master_trader", id)
+	check(err)
+	if key.Revision != 1 {
+		t.Fatal("revision")
+	}
+	enabled, err := repo.Participation(ctx, org, master, "master_trader", id, true)
+	check(err)
+	if enabled {
+		t.Fatal("operator gave consent")
+	}
+	_, err = repo.Participation(ctx, org, client, "client", id, true)
+	check(err)
+	job := PersistedJobSpec{JobID: uuid.NewString(), AccountID: id, ClientOrderID: uuid.NewString(), Qty: one}
+	event := uuid.NewString()
+	for i := 0; i < 2; i++ {
+		_, _, err = repo.PersistCopyCommandAndJobs(ctx, org, master, "master_trader", uuid.NewString(), event, "PAPER", "shark", "SPOT", "BTC/USDT", "BUY", "LIMIT", one, &one, "fixture", []PersistedJobSpec{job})
+		check(err)
+	}
+	jobs, err := repo.ClaimQueuedExecutionJobs(ctx, "worker", "PAPER", 10)
+	check(err)
+	if len(jobs) != 1 {
+		t.Fatal(len(jobs))
+	}
+	j := jobs[0]
+	if repo.BeginSubmission(ctx, j, master, "PAPER", 2) == nil {
+		t.Fatal("revision mismatch")
+	}
+	_, err = repo.Participation(ctx, org, client, "client", id, false)
+	check(err)
+	if repo.BeginSubmission(ctx, j, master, "PAPER", 1) == nil {
+		t.Fatal("revocation ignored")
+	}
+	_, err = repo.Participation(ctx, org, client, "client", id, true)
+	check(err)
+	check(repo.BeginSubmission(ctx, j, master, "PAPER", 1))
+	if repo.BeginSubmission(ctx, j, master, "PAPER", 1) == nil {
+		t.Fatal("duplicate attempt")
+	}
+	exec("update execution_jobs set lease_expires_at=now()-interval '1 minute' where id=$1", job.JobID)
+	repo = NewPostgresRepository(db, enc)
+	jobs, err = repo.ClaimQueuedExecutionJobs(ctx, "worker2", "PAPER", 10)
+	check(err)
+	if len(jobs) != 0 {
+		t.Fatal("blind replay")
+	}
+	jobs, err = repo.ClaimExpiredOrReconcilableJobs(ctx, "worker2", "PAPER", 10)
+	check(err)
+	if len(jobs) != 1 {
+		t.Fatal("missing recovery")
+	}
+	complete := func(j ClaimedExecutionJob) error {
+		return repo.UpdateExecutionJobLifecycle(ctx, org, master, j.ID, "FILLED", "fixture", one, one, decimal.Zero, decimal.Zero, "", "", "", nil, nil, j.LeaseExpiresAt)
+	}
+	if complete(j) == nil {
+		t.Fatal("stale update")
+	}
+	check(complete(jobs[0]))
+}

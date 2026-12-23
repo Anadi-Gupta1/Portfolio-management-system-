@@ -75,6 +75,9 @@ func TestAutoCopy_MultiTenantIsolationAndAllClientPermissions(t *testing.T) {
 	})
 	_, _ = svc.ToggleAutomatedTrading("org-B", "master-B", "master_trader", "", acctB1.ID, true)
 
+	if _, err := svc.SetMasterAutomation(ctx, "org-A", "master-A", "master_trader", true, listener.PolicyOnFill); err != nil {
+		t.Fatal(err)
+	}
 	// Master event for org-A (SPOT LIMIT BUY)
 	limitPx := decimal.NewFromFloat(94000)
 	evt := listener.DetectedMasterEvent{
@@ -144,8 +147,8 @@ func TestAutoCopy_OnAcceptCancellationPropagatesToClientExchange(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/order/open-orders":
 			_, _ = w.Write([]byte(`[]`))
-		case "/v1/wallet/balances":
-			_, _ = w.Write([]byte(`{"data":[{"asset":"USDT","available":"50000","locked":"0"}]}`))
+		case "/v1/wallet/futures-wallet/details":
+			_, _ = w.Write([]byte(`{"marginAsset":"USDT","availableBalance":"50000","lockedBalance":"0"}`))
 		case "/v1/market/ticker":
 			_, _ = w.Write([]byte(`{"lastPrice":"94000","bidPrice":"93990","askPrice":"94010"}`))
 		case "/v1/order/place-order":
@@ -179,7 +182,7 @@ func TestAutoCopy_OnAcceptCancellationPropagatesToClientExchange(t *testing.T) {
 	defer svc.StopWorkers()
 
 	acct, err := svc.CreateClient(ctx, "org-C", "master-C", "master_trader", trading.AddClientRequest{
-		ClientCode: "C1", DisplayName: "Client C1", Email: "c1@test.com", ExchangeCode: "shark", AccountLabel: "C1",
+		ClientCode: "C1", DisplayName: "Client C1", Email: "c1@test.com", ExchangeCode: "shark", AccountLabel: "C1", MaxOrderValue: decimal.NewFromInt(20000),
 	})
 	if err != nil {
 		t.Fatalf("create client: %v", err)
@@ -196,6 +199,9 @@ func TestAutoCopy_OnAcceptCancellationPropagatesToClientExchange(t *testing.T) {
 		t.Fatalf("enable auto trading: %v", err)
 	}
 
+	if _, err := svc.SetMasterAutomation(ctx, "org-C", "master-C", "master_trader", true, listener.PolicyOnAccept); err != nil {
+		t.Fatal(err)
+	}
 	limitPx := decimal.NewFromFloat(91000)
 	svc.HandleDetectedMasterEvent(ctx, listener.DetectedMasterEvent{
 		OrganizationID:     "org-C",
@@ -264,8 +270,8 @@ func TestAutoCopy_OffAndEmergencyStopStillPropagateCancellations(t *testing.T) {
 		switch r.URL.Path {
 		case "/v1/order/open-orders":
 			_, _ = w.Write([]byte(`[]`))
-		case "/v1/wallet/balances":
-			_, _ = w.Write([]byte(`{"data":[{"asset":"USDT","available":"50000","locked":"0"}]}`))
+		case "/v1/wallet/futures-wallet/details":
+			_, _ = w.Write([]byte(`{"marginAsset":"USDT","availableBalance":"50000","lockedBalance":"0"}`))
 		case "/v1/market/ticker":
 			_, _ = w.Write([]byte(`{"lastPrice":"94000"}`))
 		case "/v1/order/place-order":

@@ -13,6 +13,7 @@ import (
 
 // CredentialPayload holds exchange API credentials. Never log or serialize in API responses.
 type CredentialPayload struct {
+	Revision   int    `json:"-"`
 	APIKey     string `json:"api_key"`
 	APISecret  string `json:"api_secret"`
 	Passphrase string `json:"passphrase,omitempty"`
