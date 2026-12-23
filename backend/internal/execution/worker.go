@@ -12,29 +12,30 @@ import (
 )
 
 type Job struct {
-	BeforeSubmit    func(context.Context) error
-	ID              string
-	OrganizationID  string
-	MasterTradeID   string
-	MasterEventID   string
-	ClientID        string
-	ClientName      string
-	AccountID       string
-	ExchangeCode    string
-	Symbol          string
-	MarketType      string
-	Side            string
-	OrderType       string
-	ReduceOnly      bool
-	PositionID      string
-	Quantity        decimal.Decimal
-	LimitPrice      *decimal.Decimal
-	ClientOrderID   string
-	ExchangeOrderID string
-	AttemptNumber   int
-	LeaseExpiresAt  *time.Time
-	Credentials     exchanges.Credentials
-	Status          Status
+	PreviousQty, PreviousAvg, PreviousFee decimal.Decimal
+	BeforeSubmit                          func(context.Context) error
+	ID                                    string
+	OrganizationID                        string
+	MasterTradeID                         string
+	MasterEventID                         string
+	ClientID                              string
+	ClientName                            string
+	AccountID                             string
+	ExchangeCode                          string
+	Symbol                                string
+	MarketType                            string
+	Side                                  string
+	OrderType                             string
+	ReduceOnly                            bool
+	PositionID                            string
+	Quantity                              decimal.Decimal
+	LimitPrice                            *decimal.Decimal
+	ClientOrderID                         string
+	ExchangeOrderID                       string
+	AttemptNumber                         int
+	LeaseExpiresAt                        *time.Time
+	Credentials                           exchanges.Credentials
+	Status                                Status
 }
 
 // AttemptRecord captures an exchange submission or reconciliation attempt for durable auditability.
@@ -54,29 +55,30 @@ type AttemptRecord struct {
 }
 
 type JobResult struct {
-	MarketType        string          `json:"market_type"`
-	FeeAsset          string          `json:"fee_asset,omitempty"`
-	AckAt             *time.Time      `json:"acknowledged_at,omitempty"`
-	Lease             *time.Time      `json:"-"`
-	DispatchedAt      *time.Time      `json:"dispatched_at,omitempty"`
-	JobID             string          `json:"job_id"`
-	MasterTradeID     string          `json:"master_trade_id"`
-	AccountID         string          `json:"account_id"`
-	ClientName        string          `json:"client_name"`
-	ExchangeCode      string          `json:"exchange_code"`
-	Symbol            string          `json:"symbol"`
-	Side              string          `json:"side"`
-	RequestedQuantity decimal.Decimal `json:"requested_quantity"`
-	FilledQuantity    decimal.Decimal `json:"filled_quantity"`
-	AvgFillPrice      decimal.Decimal `json:"avg_fill_price"`
-	FeeAmount         decimal.Decimal `json:"fee_amount"`
-	Status            Status          `json:"status"`
-	ExchangeOrderID   string          `json:"exchange_order_id,omitempty"`
-	ErrorCode         string          `json:"error_code,omitempty"`
-	ErrorMessage      string          `json:"error_message,omitempty"`
-	WorkerLatencyMs   int64           `json:"worker_latency_ms"`
-	APISubmissionMs   int64           `json:"api_submission_ms"`
-	FillTime          *time.Time      `json:"fill_time,omitempty"`
+	PreviousQty, PreviousAvg, PreviousFee decimal.Decimal `json:"-"`
+	MarketType                            string          `json:"market_type"`
+	FeeAsset                              string          `json:"fee_asset,omitempty"`
+	AckAt                                 *time.Time      `json:"acknowledged_at,omitempty"`
+	Lease                                 *time.Time      `json:"-"`
+	DispatchedAt                          *time.Time      `json:"dispatched_at,omitempty"`
+	JobID                                 string          `json:"job_id"`
+	MasterTradeID                         string          `json:"master_trade_id"`
+	AccountID                             string          `json:"account_id"`
+	ClientName                            string          `json:"client_name"`
+	ExchangeCode                          string          `json:"exchange_code"`
+	Symbol                                string          `json:"symbol"`
+	Side                                  string          `json:"side"`
+	RequestedQuantity                     decimal.Decimal `json:"requested_quantity"`
+	FilledQuantity                        decimal.Decimal `json:"filled_quantity"`
+	AvgFillPrice                          decimal.Decimal `json:"avg_fill_price"`
+	FeeAmount                             decimal.Decimal `json:"fee_amount"`
+	Status                                Status          `json:"status"`
+	ExchangeOrderID                       string          `json:"exchange_order_id,omitempty"`
+	ErrorCode                             string          `json:"error_code,omitempty"`
+	ErrorMessage                          string          `json:"error_message,omitempty"`
+	WorkerLatencyMs                       int64           `json:"worker_latency_ms"`
+	APISubmissionMs                       int64           `json:"api_submission_ms"`
+	FillTime                              *time.Time      `json:"fill_time,omitempty"`
 }
 
 // WorkerPool executes isolated per-account jobs concurrently with bounded
@@ -194,7 +196,7 @@ func (p *WorkerPool) workerLoop(ctx context.Context, workerID int) {
 
 func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobResult {
 	workerStart := time.Now()
-	res := JobResult{MarketType: job.MarketType, Lease: job.LeaseExpiresAt,
+	res := JobResult{PreviousQty: job.PreviousQty, PreviousAvg: job.PreviousAvg, PreviousFee: job.PreviousFee, MarketType: job.MarketType, Lease: job.LeaseExpiresAt,
 		JobID:             job.ID,
 		MasterTradeID:     job.MasterTradeID,
 		AccountID:         job.AccountID,

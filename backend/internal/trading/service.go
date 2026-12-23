@@ -283,7 +283,7 @@ func (s *Service) RestoreFromDatabase(ctx context.Context) error {
 	if s.repo == nil || !s.repo.IsAvailable() {
 		return nil
 	}
-	activeMasters, err := s.repo.ListActiveMasterConnections(ctx)
+	activeMasters, err := s.repo.ListActiveMasterConnections(ctx, string(s.cfg.TradingMode))
 	if err != nil {
 		return fmt.Errorf("list active master connections: %w", err)
 	}
@@ -342,6 +342,27 @@ func (s *Service) RestoreFromDatabase(ctx context.Context) error {
 			s.mu.Unlock()
 		}
 
+		books, err := s.repo.LatestBooks(ctx, m.OrganizationID, m.MasterUserID, string(s.cfg.TradingMode))
+		if err != nil {
+			return fmt.Errorf("restore confirmed books: %w", err)
+		}
+		s.mu.Lock()
+		for _, row := range books {
+			a := s.accounts[row.Account]
+			if a == nil {
+				continue
+			}
+			key := row.Account + ":" + row.Market + ":" + row.Symbol
+			b := &pnl.PositionBook{Quantity: decimal.RequireFromString(row.Quantity), AvgEntryPrice: decimal.RequireFromString(row.Basis), RealizedPnL: decimal.RequireFromString(row.Gain), TotalFees: decimal.RequireFromString(row.Fees), CostBasisMethod: pnl.CostBasisWeightedAverage}
+			s.books[key] = b
+			if b.Quantity.IsZero() {
+				continue
+			}
+			mark := decimal.RequireFromString(row.Price)
+			pos := key + ":default"
+			s.positions[pos] = &ManagedPosition{ID: pos, OrganizationID: m.OrganizationID, AccountID: a.ID, ClientName: a.ClientName, ExchangeCode: a.ExchangeCode, StrategyGroupID: "default", Symbol: row.Symbol, MarketType: row.Market, Side: map[bool]string{true: "SHORT", false: "LONG"}[b.Quantity.IsNegative()], Quantity: b.Quantity.Abs(), AvgEntryPrice: b.AvgEntryPrice, MarkPrice: mark, UnrealizedPnL: b.UnrealizedPnL(mark), RealizedPnL: b.RealizedPnL, TotalFees: b.TotalFees, Status: "OPEN", OpenedAt: row.Observed}
+		}
+		s.mu.Unlock()
 		dec, _, err := s.repo.LoadMasterCredentials(ctx, m.OrganizationID, m.MasterUserID, "master_trader")
 		if err != nil {
 			s.logger.Warn("restore_master_credentials_failed", "org_id", m.OrganizationID, "error", err)
@@ -395,7 +416,7 @@ func (s *Service) recoverPendingMasterEvents(ctx context.Context) {
 	if s.repo == nil || !s.repo.IsAvailable() {
 		return
 	}
-	pending, err := s.repo.ListPendingMasterEventsForRecovery(ctx)
+	pending, err := s.repo.ListPendingMasterEventsForRecovery(ctx, string(s.cfg.TradingMode))
 	if err != nil {
 		s.logger.Warn("recover_pending_master_events_failed", "error", err)
 		return
@@ -657,6 +678,10 @@ func (s *Service) HandleDetectedMasterEvent(ctx context.Context, evt listener.De
 		masterUserID = st.MasterUserID
 	}
 	autoCopy := st.AutoCopyEnabled
+	if s.repo != nil && s.repo.IsAvailable() && (st.ConnectionID != evt.MasterConnectionID || st.ConnectionStatus != "CONNECTED") {
+		s.mu.Unlock()
+		return
+	}
 	emergStop := s.globalEmergencyStop || s.orgEmergencyStop[orgID]
 	s.mu.Unlock()
 
@@ -693,11 +718,17 @@ func (s *Service) HandleDetectedMasterEvent(ctx context.Context, evt listener.De
 
 	if emergStop {
 		rec.CopyStatus = "SKIPPED_EMERGENCY_STOP"
+		if s.repo != nil && s.repo.IsAvailable() {
+			_ = s.repo.UpdateMasterEventDispatch(ctx, orgID, masterUserID, evt.DedupKey, "", rec.CopyStatus, nil, "")
+		}
 		s.appendMasterEvent(orgID, rec)
 		return
 	}
 	if !autoCopy {
 		rec.CopyStatus = "SKIPPED_AUTO_COPY_OFF"
+		if s.repo != nil && s.repo.IsAvailable() {
+			_ = s.repo.UpdateMasterEventDispatch(ctx, orgID, masterUserID, evt.DedupKey, "", rec.CopyStatus, nil, "")
+		}
 		s.appendMasterEvent(orgID, rec)
 		return
 	}
@@ -1138,7 +1169,7 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 		return
 	}
 	dec, exchange, credErr := s.repo.LoadDecryptedCredentials(ctx, j.OrganizationID, owner, "master_trader", acct.ID)
-	if credErr != nil || exchange != j.ExchangeCode {
+	if credErr != nil || exchange != j.ExchangeCode || dec.Revision != j.CredentialRevision {
 		_ = s.repo.UpdateExecutionJobLifecycle(ctx, j.OrganizationID, owner, j.ID, string(execution.StatusFAILED),
 			j.ExchangeOrderID, decimal.Zero, decimal.Zero, j.RequestedQuantity, decimal.Zero,
 			"CREDENTIAL_LOAD_FAILED", "Unable to load credentials", "FAILED", nil, nil, j.LeaseExpiresAt, nil, "")
@@ -1167,7 +1198,7 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 			}
 			return s.repo.BeginSubmission(ctx, j, owner, string(s.cfg.TradingMode), dec.Revision)
 		},
-		ID:              j.ID,
+		PreviousQty: j.PreviousQty, PreviousAvg: j.PreviousAvg, PreviousFee: j.PreviousFee, ID: j.ID,
 		OrganizationID:  j.OrganizationID,
 		MasterTradeID:   j.MasterTradeID,
 		MasterEventID:   j.MasterEventID,
@@ -1252,6 +1283,21 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 
 	allCancelled = true
 	for _, tgt := range targets {
+		if s.repo != nil && s.repo.IsAvailable() {
+			cancelled, err := s.repo.CancelUnsubmitted(ctx, orgID, masterUserID, tgt.JobID)
+			if err != nil {
+				return false, cancelledCount, err
+			}
+			if cancelled {
+				s.mu.Lock()
+				if jr := s.executions[tgt.JobID]; jr != nil {
+					jr.Status = execution.StatusCANCELLED
+				}
+				s.mu.Unlock()
+				cancelledCount++
+				continue
+			}
+		}
 		if tgt.Status == execution.StatusFILLED || tgt.Status == execution.StatusCANCELLED || tgt.Status == execution.StatusREJECTED {
 			continue
 		}
@@ -1349,19 +1395,15 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 		}
 
 		if exchOrdID == "" {
-			// Never submitted to exchange (e.g. still QUEUED) -> cancel locally
+			allCancelled = false
+			if firstErr == nil {
+				firstErr = fmt.Errorf("cancellation awaits order identity")
+			}
 			if s.repo != nil && s.repo.IsAvailable() {
-				_ = s.repo.MarkJobCancellation(ctx, orgID, masterUserID, tgt.JobID, string(execution.StatusCANCELLED), "", true)
+				_ = s.repo.MarkJobCancellation(ctx, orgID, masterUserID, tgt.JobID, string(execution.StatusRECONCILIATION_REQUIRED), "missing exchange identity", false)
 			}
-			s.mu.Lock()
-			if jr, ok := s.executions[tgt.JobID]; ok {
-				jr.Status = execution.StatusCANCELLED
-			}
-			s.mu.Unlock()
-			cancelledCount++
 			continue
 		}
-
 		if err := adapter.CancelOrder(ctx, creds, tgt.Symbol, exchOrdID); err != nil {
 			allCancelled = false
 			if firstErr == nil {
@@ -1674,8 +1716,8 @@ func (s *Service) handleJobResult(res execution.JobResult) {
 
 	s.mu.Lock()
 	previous := s.executions[res.JobID]
-	oldQty, oldValue, oldFee := decimal.Zero, decimal.Zero, decimal.Zero
-	if previous != nil {
+	oldQty, oldValue, oldFee := res.PreviousQty, res.PreviousQty.Mul(res.PreviousAvg), res.PreviousFee
+	if previous != nil && previous.FilledQuantity.GreaterThanOrEqual(oldQty) {
 		if previous.Status == execution.StatusFILLED || previous.Status == execution.StatusCANCELLED {
 			s.mu.Unlock()
 			return
@@ -1834,6 +1876,13 @@ func (s *Service) toRiskAccountState(a *ClientAccount) risk.AccountState {
 }
 
 func (s *Service) recordAudit(orgID, userID, role, action, resType, resID, details string) {
+	if s.repo != nil && s.repo.IsAvailable() && userID != "" {
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		defer cancel()
+		if err := s.repo.RecordAuditLog(ctx, orgID, userID, role, action, resType, resID, details); err != nil {
+			s.logger.Warn("audit_write_failed", "action", action)
+		}
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.auditLogs = append([]AuditLogEntry{{

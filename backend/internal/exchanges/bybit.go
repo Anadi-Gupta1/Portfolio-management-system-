@@ -126,7 +126,7 @@ func (b *BybitAdapter) ValidateCredentials(ctx context.Context, creds Credential
 		return "INVALID", false, fmt.Errorf("bybit query-api failed: HTTP %d", status)
 	}
 	var parsed struct {
-		RetCode int `json:"retCode"`
+		RetCode int    `json:"retCode"`
 		RetMsg  string `json:"retMsg"`
 		Result  struct {
 			ReadOnly    int `json:"readOnly"`
@@ -170,9 +170,9 @@ func (b *BybitAdapter) GetBalances(ctx context.Context, creds Credentials) ([]Ba
 		Result  struct {
 			List []struct {
 				Coin []struct {
-					Coin              string `json:"coin"`
+					Coin                string `json:"coin"`
 					AvailableToWithdraw string `json:"availableToWithdraw"`
-					Locked            string `json:"locked"`
+					Locked              string `json:"locked"`
 				} `json:"coin"`
 			} `json:"list"`
 		} `json:"result"`

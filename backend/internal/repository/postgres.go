@@ -192,11 +192,11 @@ func (r *PostgresRepository) CreateClientWithAccount(ctx context.Context, in Cre
 }
 
 // ListActiveMasterConnections discovers active master connections at backend startup.
-func (r *PostgresRepository) ListActiveMasterConnections(ctx context.Context) ([]ActiveMasterBootstrap, error) {
+func (r *PostgresRepository) ListActiveMasterConnections(ctx context.Context, mode string) ([]ActiveMasterBootstrap, error) {
 	if !r.IsAvailable() {
 		return nil, nil
 	}
-	rows, err := r.db.Pool.Query(ctx, `SELECT * FROM app_list_active_master_connections()`)
+	rows, err := r.db.Pool.Query(ctx, `SELECT m.* FROM app_list_active_master_connections() m JOIN organizations o ON o.id=m.organization_id WHERE o.trading_mode=$1`, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -359,7 +359,7 @@ func (r *PostgresRepository) SaveEncryptedCredentials(
 		_, err = tx.Exec(ctx,
 			`UPDATE account_exchange_connections
 			 SET connection_status = 'CONNECTED',
-			     verified_revision=CASE WHEN $2='READ_TRADE' AND $3 THEN $4::int END, api_permission_status = $2,
+			     balance_available=($2='READ_TRADE' AND $3),verified_revision=CASE WHEN $2='READ_TRADE' AND $3 THEN $4::int END, api_permission_status = $2,
 			     withdrawal_disabled_verified = $3,
 			     last_successful_sync_at = NOW(),
 			     last_error_code = NULL,
@@ -602,12 +602,19 @@ func (r *PostgresRepository) ComputeDeltaAndPersistMasterEvent(ctx context.Conte
 
 	shouldDispatch := false
 	err := r.db.WithTenantTx(ctx, masterUserID, evt.OrganizationID, "master_trader", func(tx pgx.Tx) error {
+		var allowed bool
+		if err := tx.QueryRow(ctx, `select m.auto_copy_enabled AND NOT o.global_emergency_stop from master_exchange_connections m join organizations o on o.id=m.organization_id where m.id=$1 and m.organization_id=$2 and m.is_active and m.connection_status='CONNECTED' for update of m`, evt.MasterConnectionID, evt.OrganizationID).Scan(&allowed); err != nil {
+			return err
+		}
 		// 1. Check duplicate event_dedup_key
 		var existingID string
 		err := tx.QueryRow(ctx,
 			`SELECT id FROM master_detected_events WHERE organization_id = $1 AND exchange_code = $2 AND event_dedup_key = $3`,
 			evt.OrganizationID, evt.ExchangeCode, evt.DedupKey,
 		).Scan(&existingID)
+		if err != nil && err != pgx.ErrNoRows {
+			return err
+		}
 		if err == nil && existingID != "" {
 			shouldDispatch = false
 			return nil
@@ -670,6 +677,15 @@ func (r *PostgresRepository) ComputeDeltaAndPersistMasterEvent(ctx context.Conte
 			}
 		}
 		evt.DeltaCopyQty = delta
+		dispatch := "PERSISTED"
+		if evt.CancelRemaining {
+			shouldDispatch = true
+		} else if !allowed {
+			dispatch = "SKIPPED_PAUSED"
+			shouldDispatch = false
+		} else if !shouldDispatch {
+			dispatch = "OBSERVED"
+		}
 
 		_, err = tx.Exec(ctx,
 			`UPDATE master_order_copy_state
@@ -694,12 +710,12 @@ func (r *PostgresRepository) ComputeDeltaAndPersistMasterEvent(ctx context.Conte
 			`INSERT INTO master_detected_events
 			 (organization_id, master_connection_id, exchange_code, exchange_order_id, exchange_trade_id, event_dedup_key,
 			  event_type, symbol, market_type, side, order_type, limit_price, reduce_only, order_status,
-			  total_qty, filled_qty, previous_copied_qty, copied_delta_qty, avg_fill_price, copy_policy, dispatch_status, source_channel)
-			 VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11, $12::numeric, $13, $14, $15::numeric, $16::numeric, $17::numeric, $18::numeric, $19::numeric, $20, $21, $22)`,
+			  total_qty, filled_qty, previous_copied_qty, copied_delta_qty, avg_fill_price, copy_policy, dispatch_status, source_channel,received_at)
+			 VALUES ($1, $2, $3, $4, NULLIF($5, ''), $6, $7, $8, $9, $10, $11, $12::numeric, $13, $14, $15::numeric, $16::numeric, $17::numeric, $18::numeric, $19::numeric, $20, $21, $22,$23)`,
 			evt.OrganizationID, evt.MasterConnectionID, evt.ExchangeCode, evt.ExchangeOrderID, evt.ExchangeTradeID, evt.DedupKey,
 			evt.EventType, evt.Symbol, evt.MarketType, evt.Side, evt.OrderType, limitStr, evt.ReduceOnly, evt.OrderStatus,
 			evt.TotalQty.String(), evt.FilledQty.String(), evt.PreviousCopiedQty.String(), evt.DeltaCopyQty.String(), evt.AvgFillPrice.String(),
-			string(evt.CopyPolicy), "PERSISTED", evt.SourceChannel,
+			string(evt.CopyPolicy), dispatch, evt.SourceChannel, evt.DetectedAt,
 		)
 		return err
 	})
@@ -793,8 +809,8 @@ func (r *PostgresRepository) PersistCopyCommandAndJobs(
 			jobIdemp := idempotencyKey + ":" + j.AccountID
 			_, err := tx.Exec(ctx,
 				`INSERT INTO execution_jobs
-				 (id, organization_id, master_trade_id, master_event_id, client_account_id, exchange_id, idempotency_key, client_order_id, trading_mode, market_type, symbol, side, order_type, reduce_only, requested_quantity, remaining_quantity, limit_price, status,credential_revision)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::numeric, $15::numeric, $16::numeric, 'QUEUED',(SELECT key_version FROM encrypted_exchange_credentials WHERE client_account_id=$5 AND is_active))
+				 (id, organization_id, master_trade_id, master_event_id, client_account_id, exchange_id, idempotency_key, client_order_id, trading_mode, market_type, symbol, side, order_type, reduce_only, requested_quantity, remaining_quantity, limit_price, status,credential_revision,master_connection_id)
+				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::numeric, $15::numeric, $16::numeric, 'QUEUED',(SELECT key_version FROM encrypted_exchange_credentials WHERE client_account_id=$5 AND is_active),(SELECT master_connection_id FROM master_detected_events WHERE organization_id=$2 AND event_dedup_key=$4 AND exchange_code='shark'))
 				 ON CONFLICT (idempotency_key) DO NOTHING`,
 				j.JobID, orgID, authoritativeMasterID, idempotencyKey, j.AccountID, exchID,
 				jobIdemp, j.ClientOrderID, tradingMode, marketType, symbol, jobSide, orderType, j.ReduceOnly, j.Qty.String(), limitStr,
@@ -891,24 +907,26 @@ func (r *PostgresRepository) UpsertMasterPosition(ctx context.Context, pos liste
 
 // ClaimedExecutionJob represents a row claimed from execution_jobs using FOR UPDATE SKIP LOCKED.
 type ClaimedExecutionJob struct {
-	ID                string
-	OrganizationID    string
-	MasterTradeID     string
-	MasterEventID     string
-	ClientAccountID   string
-	ExchangeCode      string
-	ClientOrderID     string
-	ExchangeOrderID   string
-	Symbol            string
-	MarketType        string
-	Side              string
-	OrderType         string
-	ReduceOnly        bool
-	RequestedQuantity decimal.Decimal
-	LimitPrice        *decimal.Decimal
-	Status            string
-	AttemptCount      int
-	LeaseExpiresAt    *time.Time
+	PreviousQty, PreviousAvg, PreviousFee decimal.Decimal
+	CredentialRevision                    int
+	ID                                    string
+	OrganizationID                        string
+	MasterTradeID                         string
+	MasterEventID                         string
+	ClientAccountID                       string
+	ExchangeCode                          string
+	ClientOrderID                         string
+	ExchangeOrderID                       string
+	Symbol                                string
+	MarketType                            string
+	Side                                  string
+	OrderType                             string
+	ReduceOnly                            bool
+	RequestedQuantity                     decimal.Decimal
+	LimitPrice                            *decimal.Decimal
+	Status                                string
+	AttemptCount                          int
+	LeaseExpiresAt                        *time.Time
 }
 
 // ClaimQueuedExecutionJobs atomically claims QUEUED or retryable FAILED execution_jobs using
@@ -954,7 +972,7 @@ func (r *PostgresRepository) ClaimQueuedExecutionJobs(ctx context.Context, worke
 		RETURNING ej.id, ej.organization_id, ej.master_trade_id, COALESCE(ej.master_event_id, ''), ej.client_account_id,
 		          e.code, ej.client_order_id, COALESCE(ej.exchange_order_id, ''),
 		          ej.symbol, ej.market_type, ej.side, ej.order_type, ej.reduce_only,
-		          ej.requested_quantity::text, ej.limit_price::text, ej.status, ej.attempt_count, ej.lease_expires_at
+		          ej.requested_quantity::text, ej.limit_price::text, ej.status, ej.attempt_count, ej.lease_expires_at,ej.filled_quantity,ej.average_fill_price,ej.fee_amount,coalesce(ej.credential_revision,0)
 	`, limit, workerID, mode)
 	if err != nil {
 		return nil, err
@@ -969,7 +987,7 @@ func (r *PostgresRepository) ClaimQueuedExecutionJobs(ctx context.Context, worke
 			&j.ID, &j.OrganizationID, &j.MasterTradeID, &j.MasterEventID, &j.ClientAccountID,
 			&j.ExchangeCode, &j.ClientOrderID, &j.ExchangeOrderID,
 			&j.Symbol, &j.MarketType, &j.Side, &j.OrderType, &j.ReduceOnly,
-			&reqQtyStr, &limitPxStr, &j.Status, &j.AttemptCount, &j.LeaseExpiresAt,
+			&reqQtyStr, &limitPxStr, &j.Status, &j.AttemptCount, &j.LeaseExpiresAt, &j.PreviousQty, &j.PreviousAvg, &j.PreviousFee, &j.CredentialRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -1029,7 +1047,7 @@ func (r *PostgresRepository) ClaimExpiredOrReconcilableJobs(ctx context.Context,
 		RETURNING ej.id, ej.organization_id, ej.master_trade_id, COALESCE(ej.master_event_id, ''), ej.client_account_id,
 		          e.code, ej.client_order_id, COALESCE(ej.exchange_order_id, ''),
 		          ej.symbol, ej.market_type, ej.side, ej.order_type, ej.reduce_only,
-		          ej.requested_quantity::text, ej.limit_price::text, ej.status, ej.attempt_count, ej.lease_expires_at
+		          ej.requested_quantity::text, ej.limit_price::text, ej.status, ej.attempt_count, ej.lease_expires_at,ej.filled_quantity,ej.average_fill_price,ej.fee_amount,coalesce(ej.credential_revision,0)
 	`, limit, workerID, mode)
 	if err != nil {
 		return nil, err
@@ -1044,7 +1062,7 @@ func (r *PostgresRepository) ClaimExpiredOrReconcilableJobs(ctx context.Context,
 			&j.ID, &j.OrganizationID, &j.MasterTradeID, &j.MasterEventID, &j.ClientAccountID,
 			&j.ExchangeCode, &j.ClientOrderID, &j.ExchangeOrderID,
 			&j.Symbol, &j.MarketType, &j.Side, &j.OrderType, &j.ReduceOnly,
-			&reqQtyStr, &limitPxStr, &j.Status, &j.AttemptCount, &j.LeaseExpiresAt,
+			&reqQtyStr, &limitPxStr, &j.Status, &j.AttemptCount, &j.LeaseExpiresAt, &j.PreviousQty, &j.PreviousAvg, &j.PreviousFee, &j.CredentialRevision,
 		); err != nil {
 			return nil, err
 		}
@@ -1118,7 +1136,7 @@ func (r *PostgresRepository) UpdateExecutionJobLifecycle(
 		_ = r.db.Pool.QueryRow(ctx, `SELECT master_user_id FROM master_exchange_connections WHERE organization_id = $1 AND is_active = TRUE LIMIT 1`, orgID).Scan(&actorUserID)
 	}
 	if actorUserID == "" {
-		return nil
+		return fmt.Errorf("missing worker owner")
 	}
 	return r.db.WithTenantTx(ctx, actorUserID, orgID, "master_trader", func(tx pgx.Tx) error {
 		var nextRetry *time.Time
@@ -1159,7 +1177,7 @@ func (r *PostgresRepository) UpdateExecutionJobLifecycle(
 
 // ListPendingMasterEventsForRecovery returns persisted master events whose dispatch_status is
 // PERSISTED, RETRY_PENDING, or recoverable FAILED (including cancellation events with zero delta).
-func (r *PostgresRepository) ListPendingMasterEventsForRecovery(ctx context.Context) ([]listener.DetectedMasterEvent, error) {
+func (r *PostgresRepository) ListPendingMasterEventsForRecovery(ctx context.Context, mode string) ([]listener.DetectedMasterEvent, error) {
 	if !r.IsAvailable() {
 		return nil, nil
 	}
@@ -1170,14 +1188,15 @@ func (r *PostgresRepository) ListPendingMasterEventsForRecovery(ctx context.Cont
 		       total_qty::text, filled_qty::text, previous_copied_qty::text, copied_delta_qty::text,
 		       avg_fill_price::text, copy_policy, source_channel, detected_at
 		FROM master_detected_events
-		WHERE dispatch_status IN ('PERSISTED', 'RETRY_PENDING', 'FAILED')
+		WHERE EXISTS(SELECT FROM organizations o JOIN master_exchange_connections m ON m.organization_id=o.id AND m.is_active WHERE o.trading_mode=$1 AND o.id=master_detected_events.organization_id AND m.id=master_detected_events.master_connection_id)
+ AND dispatch_status IN ('PERSISTED', 'RETRY_PENDING', 'FAILED')
 		  AND permanent_failure = FALSE
 		  AND retry_count < max_retries
 		  AND (next_retry_at IS NULL OR next_retry_at <= NOW())
 		  AND (copied_delta_qty > 0 OR order_status = 'CANCELLED')
 		ORDER BY detected_at ASC
 		LIMIT 100
-	`)
+	`, mode)
 	if err != nil {
 		return nil, err
 	}
@@ -1196,6 +1215,7 @@ func (r *PostgresRepository) ListPendingMasterEventsForRecovery(ctx context.Cont
 		); err != nil {
 			return nil, err
 		}
+		ev.CancelRemaining = ev.OrderStatus == "CANCELLED" && policyStr == "ON_ACCEPT"
 		ev.EventID = ev.DedupKey
 		ev.TotalQty, _ = decimal.NewFromString(totStr)
 		ev.FilledQty, _ = decimal.NewFromString(fillStr)
@@ -1230,7 +1250,7 @@ func (r *PostgresRepository) ListCancellableJobsForMasterOrder(ctx context.Conte
 			JOIN exchanges e ON e.id = ej.exchange_id
 			WHERE ej.organization_id = $1
 			  AND mtc.strategy_group_id = $2
-			  AND ej.status IN ('QUEUED', 'CLAIMED', 'PREFLIGHT_PASSED', 'SUBMITTING', 'SUBMITTED', 'ACCEPTED', 'PARTIALLY_FILLED')
+			  AND ej.status IN ('QUEUED', 'CLAIMED','FAILED','UNKNOWN','RECONCILIATION_REQUIRED','CANCEL_PENDING','PREFLIGHT_PASSED', 'SUBMITTING', 'SUBMITTED', 'ACCEPTED', 'PARTIALLY_FILLED')
 		`, orgID, strategyGroupID)
 		if err != nil {
 			return err
@@ -1269,7 +1289,7 @@ func (r *PostgresRepository) MarkJobCancellation(ctx context.Context, orgID, act
 			    cancellation_requested_at = COALESCE(cancellation_requested_at, NOW()),
 			    cancellation_ack_at = CASE WHEN $4 THEN NOW() ELSE cancellation_ack_at END,
 			    completed_at = CASE WHEN $2 = 'CANCELLED' THEN NOW() ELSE completed_at END
-			WHERE id = $1 AND organization_id = $5
+			WHERE id = $1 AND organization_id = $5 AND status NOT IN ('FILLED','CANCELLED','REJECTED')
 		`, jobID, status, errMsg, acked, orgID)
 		return err
 	})
@@ -1336,26 +1356,41 @@ func binding(format int, purpose, org, account, owner, exchange string, revision
 	return b
 }
 
-func (r *PostgresRepository) SaveRefresh(ctx context.Context, org, owner, id string, revision int, status, permission string, safe bool, available, locked decimal.Decimal) error {
+func (r *PostgresRepository) SaveRefresh(ctx context.Context, org, owner, id string, revision int, status, permission string, safe bool, available, locked decimal.Decimal, known bool) error {
 	return r.db.WithTenantTx(ctx, owner, org, "master_trader", func(tx pgx.Tx) error {
 		var account string
 		if err := tx.QueryRow(ctx, `select id from client_accounts where id=$1 and organization_id=$2 for update`, id, org).Scan(&account); err != nil {
 			return err
 		}
-		tag, err := tx.Exec(ctx, `UPDATE account_exchange_connections x SET connection_status=$3,api_permission_status=$4,withdrawal_disabled_verified=$5,
+		tag, err := tx.Exec(ctx, `UPDATE account_exchange_connections x SET balance_available=$7,connection_status=$3,api_permission_status=$4,withdrawal_disabled_verified=$5,
  verified_revision=CASE WHEN $3='CONNECTED' AND $4='READ_TRADE' AND $5 THEN $6::int END,
  last_successful_sync_at=CASE WHEN $3='CONNECTED' THEN now() ELSE last_successful_sync_at END,
  last_error_code=CASE WHEN $3='ERROR' THEN 'SYNC_FAILED' END
- FROM encrypted_exchange_credentials k WHERE x.client_account_id=$1 AND x.organization_id=$2 AND k.client_account_id=x.client_account_id AND k.organization_id=x.organization_id AND k.exchange_id=x.exchange_id AND k.is_active AND k.key_version=$6`, id, org, status, permission, safe, revision)
+ FROM encrypted_exchange_credentials k WHERE x.client_account_id=$1 AND x.organization_id=$2 AND k.client_account_id=x.client_account_id AND k.organization_id=x.organization_id AND k.exchange_id=x.exchange_id AND k.is_active AND k.key_version=$6`, id, org, status, permission, safe, revision, known)
 		if err != nil {
 			return err
 		}
 		if tag.RowsAffected() != 1 {
 			return fmt.Errorf("credential revision changed")
 		}
-		if status == "CONNECTED" {
+		if status == "CONNECTED" && known {
+			if _, err := tx.Exec(ctx, `INSERT INTO balance_snapshots(organization_id,client_account_id,asset,available,locked,trading_mode,credential_revision)
+ SELECT id,$1,'USDT',$3,$4,trading_mode,$5 FROM organizations WHERE id=$2`, id, org, available.String(), locked.String(), revision); err != nil {
+				return err
+			}
 			_, err = tx.Exec(ctx, `update client_accounts set available_balance=$2,locked_balance=$3,last_sync_at=now() where id=$1`, id, available.String(), locked.String())
 		}
 		return err
 	})
+}
+
+func (r *PostgresRepository) CancelUnsubmitted(ctx context.Context, org, owner, job string) (bool, error) {
+	var cancelled bool
+	err := r.db.WithTenantTx(ctx, owner, org, "master_trader", func(tx pgx.Tx) error {
+		tag, err := tx.Exec(ctx, `UPDATE execution_jobs SET status='CANCELLED',cancellation_requested_at=clock_timestamp(),completed_at=clock_timestamp(),locked_by=NULL,lease_expires_at=NULL
+ WHERE id=$1 AND organization_id=$2 AND submitted_at IS NULL AND status IN ('QUEUED','CLAIMED','FAILED','PREFLIGHT_PASSED')`, job, org)
+		cancelled = tag.RowsAffected() == 1
+		return err
+	})
+	return cancelled, err
 }

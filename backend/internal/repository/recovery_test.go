@@ -9,6 +9,7 @@ import (
 	"github.com/shopspring/decimal"
 	"github.com/trading-platform/backend/internal/config"
 	"github.com/trading-platform/backend/internal/database"
+	"github.com/trading-platform/backend/internal/listener"
 	"github.com/trading-platform/backend/internal/middleware"
 	"github.com/trading-platform/backend/internal/notifications"
 	"github.com/trading-platform/backend/internal/security"
@@ -61,7 +62,7 @@ func TestDurableRecovery(t *testing.T) {
 	check(err)
 	repo := NewPostgresRepository(db, enc)
 	payload := security.CredentialPayload{APIKey: "fixture-only", APISecret: "fixture"}
-	_, _, err = repo.SaveMasterConnection(ctx, org, master, "master_trader", "shark", payload, "READ_ONLY", false, "ON_FILL")
+	connection, _, err := repo.SaveMasterConnection(ctx, org, master, "master_trader", "shark", payload, "READ_ONLY", false, "ON_FILL")
 	check(err)
 	_, _, err = repo.LoadMasterCredentials(ctx, org, master, "master_trader")
 	check(err)
@@ -85,6 +86,24 @@ func TestDurableRecovery(t *testing.T) {
 	check(err)
 	job := PersistedJobSpec{JobID: uuid.NewString(), AccountID: id, ClientOrderID: uuid.NewString(), Qty: one}
 	event := uuid.NewString()
+	evt := listener.DetectedMasterEvent{OrganizationID: org, MasterConnectionID: connection, DedupKey: event, EventType: "orderFilled", ExchangeCode: "shark", ExchangeOrderID: "fixture", Symbol: "BTC/USDT", MarketType: "SPOT", Side: "BUY", OrderType: "LIMIT", LimitPrice: &one, OrderStatus: "FILLED", TotalQty: one, FilledQty: one, AvgFillPrice: one, CopyPolicy: listener.PolicyOnFill, SourceChannel: "SOCKET_IO", DetectedAt: time.Now()}
+	for i := 0; i < 2; i++ {
+		dispatch, err := repo.ComputeDeltaAndPersistMasterEvent(ctx, &evt)
+		check(err)
+		if dispatch != (i == 0) {
+			t.Fatal("event replay")
+		}
+	}
+	pending, err := repo.ListPendingMasterEventsForRecovery(ctx, "PAPER")
+	check(err)
+	if len(pending) != 1 {
+		t.Fatal("pending event")
+	}
+	check(repo.SaveRefresh(ctx, org, master, id, 1, "CONNECTED", "READ_TRADE", true, decimal.NewFromInt(100), decimal.Zero, true))
+	if repo.SaveRefresh(ctx, org, master, id, 2, "CONNECTED", "READ_TRADE", true, one, decimal.Zero, true) == nil {
+		t.Fatal("stale refresh")
+	}
+
 	for i := 0; i < 2; i++ {
 		_, _, err = repo.PersistCopyCommandAndJobs(ctx, org, master, "master_trader", uuid.NewString(), event, "PAPER", "shark", "SPOT", "BTC/USDT", "BUY", "LIMIT", one, &one, "fixture", []PersistedJobSpec{job})
 		check(err)
@@ -128,6 +147,12 @@ func TestDurableRecovery(t *testing.T) {
 		t.Fatal("stale update")
 	}
 	check(complete(jobs[0]))
+	books, err := NewPostgresRepository(db, enc).LatestBooks(ctx, org, master, "PAPER")
+	check(err)
+	if len(books) != 1 || !decimal.RequireFromString(books[0].Quantity).Equal(one) {
+		t.Fatal("book restoration")
+	}
+
 	var count int
 	check(pool.QueryRow(ctx, "select count(*) from execution_confirmations where job_id=$1 and quantity=1 and signed_position=1", j.ID).Scan(&count))
 	if count != 1 {

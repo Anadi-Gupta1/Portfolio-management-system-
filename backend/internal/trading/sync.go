@@ -64,6 +64,7 @@ func (s *Service) refreshAccount(parent context.Context, a ClientAccount) {
 	creds := exchanges.Credentials{APIKey: key.APIKey, APISecret: key.APISecret, Passphrase: key.Passphrase}
 	perm, safe, err := adapter.ValidateCredentials(ctx, creds)
 	balance, locked := decimal.Zero, decimal.Zero
+	known := false
 	found := false
 	if err == nil {
 		var rows []exchanges.Balance
@@ -72,6 +73,7 @@ func (s *Service) refreshAccount(parent context.Context, a ClientAccount) {
 			if row.Asset == "USDT" && !row.Available.IsNegative() {
 				balance = row.Available
 				locked = row.Locked
+				known = !row.Unavailable
 				if row.Unavailable {
 					safe = false
 					perm = "UNVERIFIED"
@@ -92,7 +94,7 @@ func (s *Service) refreshAccount(parent context.Context, a ClientAccount) {
 	}
 	writeCtx, stop := context.WithTimeout(parent, 3*time.Second)
 	defer stop()
-	if err := s.repo.SaveRefresh(writeCtx, a.OrganizationID, owner, a.ID, key.Revision, status, perm, safe, balance, locked); err != nil {
+	if err := s.repo.SaveRefresh(writeCtx, a.OrganizationID, owner, a.ID, key.Revision, status, perm, safe, balance, locked, known); err != nil {
 		return
 	}
 	s.mu.Lock()

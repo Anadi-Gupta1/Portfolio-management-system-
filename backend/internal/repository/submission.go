@@ -39,7 +39,7 @@ func (r *PostgresRepository) BeginSubmission(ctx context.Context, j ClaimedExecu
    AND (j.trading_mode<>'LIVE' OR o.live_trading_enabled)
    AND k.is_active AND k.revoked_at IS NULL AND k.created_by=c.user_id AND k.key_version=$6
    AND j.credential_revision=k.key_version AND x.verified_revision=k.key_version
-   AND x.connection_status='CONNECTED' AND x.withdrawal_disabled_verified AND x.api_permission_status='READ_TRADE'
+   AND x.balance_available AND x.connection_status='CONNECTED' AND x.withdrawal_disabled_verified AND x.api_permission_status='READ_TRADE'
    AND x.last_successful_sync_at BETWEEN now()-interval '90 seconds' AND now()
    AND a.account_status='ACTIVE' AND c.status='ACTIVE' AND p.automated_trading_enabled AND NOT p.operator_paused
    AND p.client_consent_granted_at IS NOT NULL AND p.client_consent_revoked_at IS NULL
@@ -48,7 +48,7 @@ func (r *PostgresRepository) BeginSubmission(ctx context.Context, j ClaimedExecu
    AND r.allowed_symbols ? j.symbol AND r.allowed_exchanges ? e.code AND r.allowed_market_types ? j.market_type
    AND (j.reduce_only OR (j.requested_quantity<=r.max_qty_per_trade AND a.available_balance>0
     AND (j.limit_price IS NULL OR j.requested_quantity*j.limit_price<=r.max_order_value_usdt)))
-   AND EXISTS(SELECT FROM master_exchange_connections m WHERE m.organization_id=o.id AND m.master_user_id=$7 AND m.is_active AND m.auto_copy_enabled AND m.connection_status='CONNECTED')
+   AND EXISTS(SELECT FROM master_exchange_connections m WHERE m.organization_id=o.id AND m.id=j.master_connection_id AND m.master_user_id=$7 AND m.is_active AND m.auto_copy_enabled AND m.connection_status='CONNECTED')
    RETURNING j.*
   )
   INSERT INTO execution_attempts(execution_job_id,organization_id,client_account_id,master_event_id,client_order_id,attempt_number,submitted_at,request_payload)
