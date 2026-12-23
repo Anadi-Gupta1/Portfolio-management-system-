@@ -76,8 +76,8 @@ func (s *Service) Dispatch(orgID, userID string, channel Channel, eventType, tit
 	if channel == ChannelInApp {
 		n.DeliveryStatus = StatusDelivered
 	} else {
-		// External email/WhatsApp providers remain SENT until webhook/provider delivery confirmation
-		n.DeliveryStatus = StatusSent
+		n.DeliveryStatus = StatusFailed
+		n.ErrorMessage = "Provider not configured"
 	}
 
 	s.mu.Lock()

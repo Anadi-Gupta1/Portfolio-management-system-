@@ -506,15 +506,44 @@ func NewRouter(
 				response.OK(c, "Latency metrics retrieved", recs)
 			})
 
-			protected.GET("/notifications", func(c *gin.Context) {
-				if c.GetString(middleware.ContextRoleKey) == "client" {
-					response.OK(c, "Personal notifications", notifSvc.ForUser(c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey)))
+			preferences := func(c *gin.Context) {
+				if db == nil {
+					response.Error(c, 503, "NO_DATABASE", "Preferences unavailable")
 					return
 				}
-				items := notifSvc.List(c.GetString(middleware.ContextOrgIDKey))
+				var change *notifications.Preferences
+				if c.Request.Method == "PUT" {
+					change = &notifications.Preferences{}
+					if c.ShouldBindJSON(change) != nil {
+						response.Error(c, 400, "INVALID", "Invalid preferences")
+						return
+					}
+				}
+				prefs, err := notifications.DailyPreferences(c.Request.Context(), db, c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey), change)
+				if err != nil {
+					response.Error(c, 400, "PREFERENCES_FAILED", "Check profile contact information")
+					return
+				}
+				response.OK(c, "Daily report preferences", prefs)
+			}
+			protected.GET("/notifications/daily", preferences)
+			protected.PUT("/notifications/daily", preferences)
+			protected.GET("/notifications", func(c *gin.Context) {
+				org, user, role := c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey)
+				items := notifSvc.ForUser(org, user)
+				if role != "client" {
+					items = notifSvc.List(org)
+				}
+				if db != nil {
+					history, err := notifications.DailyHistory(c.Request.Context(), db, org, user, role, string(cfg.TradingMode))
+					if err != nil {
+						response.Error(c, 503, "HISTORY_FAILED", "Delivery history unavailable")
+						return
+					}
+					items = append(items, history...)
+				}
 				response.OK(c, "Notifications retrieved", items)
 			})
-
 			protected.GET("/audit", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
 				logs := tradingSvc.ListAuditLogs(c.GetString(middleware.ContextOrgIDKey))
 				response.OK(c, "Audit logs retrieved", logs)

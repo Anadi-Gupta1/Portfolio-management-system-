@@ -10,6 +10,7 @@ import (
 	"github.com/trading-platform/backend/internal/config"
 	"github.com/trading-platform/backend/internal/database"
 	"github.com/trading-platform/backend/internal/middleware"
+	"github.com/trading-platform/backend/internal/notifications"
 	"github.com/trading-platform/backend/internal/security"
 	"net/http"
 	"net/http/httptest"
@@ -142,4 +143,16 @@ func TestDurableRecovery(t *testing.T) {
 			t.Fatal("report scope", len(rows))
 		}
 	}
+	_, err = notifications.DailyPreferences(ctx, db, org, client, "client", &notifications.Preferences{InApp: true, Email: true})
+	check(err)
+	for i := 0; i < 2; i++ {
+		check(notifications.Schedule(ctx, db, "PAPER", time.Now().UTC().Add(24*time.Hour)))
+	}
+	history, err := notifications.DailyHistory(ctx, db, org, client, "client", "PAPER")
+	check(err)
+	if len(history) != 2 {
+		t.Fatal("duplicate or missing scheduled report", len(history))
+	}
+	t.Setenv("APEX_EXTERNAL_DELIVERY", "false")
+	check(notifications.DeliverOne(ctx, db, "PAPER"))
 }

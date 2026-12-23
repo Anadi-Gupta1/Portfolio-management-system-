@@ -10,6 +10,7 @@ import (
 
 	"github.com/trading-platform/backend/internal/config"
 	"github.com/trading-platform/backend/internal/database"
+	"github.com/trading-platform/backend/internal/notifications"
 )
 
 // Standalone background worker entrypoint for outbox publishing,
@@ -39,6 +40,7 @@ func main() {
 	quit := make(chan os.Signal, 1)
 	signal.Notify(quit, syscall.SIGINT, syscall.SIGTERM)
 
+	var scheduled string
 	for {
 		select {
 		case <-quit:
@@ -47,7 +49,19 @@ func main() {
 		case <-ticker.C:
 			if db != nil {
 				if err := db.Ready(ctx); err != nil {
-					logger.Warn("reconciliation_db_unavailable", "error", err)
+					logger.Warn("reconciliation_db_unavailable")
+					continue
+				}
+				now := time.Now().UTC()
+				if day := now.Format("2006-01-02"); day != scheduled {
+					if err := notifications.Schedule(ctx, db, string(cfg.TradingMode), now); err != nil {
+						logger.Warn("report_schedule_failed")
+					} else {
+						scheduled = day
+					}
+				}
+				if err := notifications.DeliverOne(ctx, db, string(cfg.TradingMode)); err != nil {
+					logger.Warn("report_delivery_state_error")
 				}
 			}
 		}

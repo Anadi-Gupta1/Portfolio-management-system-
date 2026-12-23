@@ -1,3 +1,5 @@
+import { ConfirmationReport } from './RiskLatencyPnlPage';
+import {apiRequest} from '@/lib/api';
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { Download, Sun, Moon, Bell } from 'lucide-react';
@@ -16,6 +18,8 @@ export const ReportsPage: React.FC = () => {
     queryKey: ['accounts'],
     queryFn: () => (isDemoToken ? Promise.resolve(INITIAL_DEMO_ACCOUNTS) : tradingApi.getAccounts()),
   });
+
+  if (!isDemoToken) return <div className="space-y-6"><h1 className="text-xl font-bold tracking-tight">Reports &amp; Exports</h1><ConfirmationReport /></div>;
 
   const handleExportCSV = () => {
     const header = 'Client,Exchange,Status,AvailableBalance,DailyRealizedPnL,TradesToday\n';
@@ -72,7 +76,25 @@ export const NotificationsPage: React.FC = () => {
   const { accessToken, addToast } = useAppStore();
   const isDemoToken = accessToken?.startsWith('demo-local-token-');
 
-  const [prefs, setPrefs] = useState({ inApp: true, email: true, whatsapp: false });
+  const [prefs, setPrefs] = useState({ inApp: false, email: false, whatsapp: false });
+  const [saving,setSaving] = useState(false);
+  const preferences = useQuery({
+    queryKey:['daily-preferences'], enabled:!isDemoToken,
+    queryFn:()=>apiRequest<typeof prefs>('/notifications/daily'),
+  });
+  React.useEffect(()=>{ if(preferences.data) setPrefs(preferences.data); },[preferences.data]);
+  async function change(key:keyof typeof prefs,value:boolean) {
+    if(saving) return;
+    const next = {...prefs,[key]:value};
+    setSaving(true);
+    try {
+      const saved=isDemoToken?next:await apiRequest<typeof prefs>('/notifications/daily',{method:'PUT',body:JSON.stringify(next)});
+      setPrefs(saved);
+      if(!isDemoToken) await preferences.refetch();
+      addToast({title:isDemoToken?'Demo preference updated':'Daily preference saved',variant:'success'});
+    } catch {addToast({title:'Could not save. Check your profile contact details.',variant:'error'});}
+    finally {setSaving(false);}
+  }
 
   const { data: items = [] } = useQuery({
     queryKey: ['notifications'],
@@ -100,19 +122,19 @@ export const NotificationsPage: React.FC = () => {
       </div>
 
       <Card>
-        <CardHeader><CardTitle>Channel Preferences</CardTitle></CardHeader>
-        <CardContent className="flex flex-wrap gap-6 text-xs">
+        <CardHeader><CardTitle>Daily reports · UTC</CardTitle></CardHeader>
+        <CardContent className="flex flex-wrap gap-6 text-xs"><p className="w-full text-muted-foreground">Opt in using your profile contacts. External delivery requires configured providers.</p>
           <div className="flex items-center gap-2">
             <span>In-App</span>
-            <Switch checked={prefs.inApp} onCheckedChange={(v) => { setPrefs((p) => ({ ...p, inApp: v })); addToast({ title: 'Notification preference updated', variant: 'success' }); }} />
+            <Switch checked={prefs.inApp} onCheckedChange={(v) => change('inApp',v)} />
           </div>
           <div className="flex items-center gap-2">
             <span>Email</span>
-            <Switch checked={prefs.email} onCheckedChange={(v) => { setPrefs((p) => ({ ...p, email: v })); addToast({ title: 'Notification preference updated', variant: 'success' }); }} />
+            <Switch checked={prefs.email} onCheckedChange={(v) => change('email',v)} />
           </div>
           <div className="flex items-center gap-2">
             <span>WhatsApp Business</span>
-            <Switch checked={prefs.whatsapp} onCheckedChange={(v) => { setPrefs((p) => ({ ...p, whatsapp: v })); addToast({ title: 'Notification preference updated', variant: 'success' }); }} />
+            <Switch checked={prefs.whatsapp} onCheckedChange={(v) => change('whatsapp',v)} />
           </div>
         </CardContent>
       </Card>

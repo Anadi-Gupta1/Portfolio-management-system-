@@ -258,7 +258,7 @@ type Confirmation = {
   volume: string; gross: string; fees: string; confirmations: number;
 };
 
-function ConfirmationReport() {
+export function ConfirmationReport() {
   const today = new Date().toISOString().slice(0,10);
   const [start,setStart] = useState(today);
   const [end,setEnd] = useState(today);
