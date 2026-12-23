@@ -1,3 +1,4 @@
+import {distribution, percentile} from '@/lib/timing';
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { ResponsiveContainer, BarChart, Bar, XAxis, YAxis, Tooltip, CartesianGrid } from 'recharts';
@@ -131,30 +132,48 @@ export const LatencyAnalyticsPage: React.FC = () => {
     queryFn: () => (isDemoToken ? Promise.resolve(INITIAL_DEMO_EXECUTIONS) : tradingApi.getExecutions()),
   });
 
-  const sorted = [...executions].map((e) => e.worker_latency_ms).sort((a, b) => a - b);
-  const pct = (p: number) => (sorted.length ? sorted[Math.min(sorted.length - 1, Math.floor((p / 100) * sorted.length))] : 0);
+  const [rank, setRank] = useState(95);
+  const [metric, setMetric] = useState<'worker_latency_ms'|'api_submission_ms'>('worker_latency_ms');
+  const [symbol, setSymbol] = useState('');
+  const measured = executions.filter(e => (isDemoToken || !!e.dispatched_at) && e.symbol.includes(symbol.toUpperCase()));
+  const sorted = measured.map(e=>e[metric]).filter(Number.isFinite).sort((a,b)=>a-b);
+  const pct = (p: number) => percentile(sorted,p) ?? '—';
+  const latest = distribution(measured)[0];
+  const mean = sorted.length ? (sorted.reduce((a,b)=>a+b,0)/sorted.length).toFixed(1) : '—';
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-bold tracking-tight">Execution Latency Analytics</h1>
         <p className="text-xs text-muted-foreground">
-          High-resolution monotonic measurements separating worker processing from exchange API acknowledgement
+          {isDemoToken ? "Demo samples" : "Current session"} · {sorted.length} measured jobs · Times in milliseconds
         </p>
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-4">
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">P50 Worker</p><p className="mt-1 text-xl font-bold tabular-nums">{pct(50)} ms</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">P95 Worker</p><p className="mt-1 text-xl font-bold tabular-nums">{pct(95)} ms</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">P99 Worker</p><p className="mt-1 text-xl font-bold tabular-nums">{pct(99)} ms</p></CardContent></Card>
-        <Card><CardContent className="p-4"><p className="text-xs text-muted-foreground">Max Observed</p><p className="mt-1 text-xl font-bold tabular-nums">{sorted[sorted.length - 1] || 0} ms</p></CardContent></Card>
-      </div>
+      <Card><CardContent className="space-y-4 p-4">
+        <div className="flex flex-wrap items-center gap-4">
+          <select aria-label="Duration" className="rounded border bg-background p-2 text-sm" value={metric} onChange={e=>setMetric(e.target.value as typeof metric)}>
+            <option value="worker_latency_ms">Worker duration</option>
+            <option value="api_submission_ms">Submission duration</option>
+          </select>
+          <input className="rounded border bg-background p-2 text-sm" placeholder="Filter by pair" aria-label="Pair" value={symbol} onChange={e=>setSymbol(e.target.value)} />
+          <label className="flex items-center gap-3 tabular-nums">P{rank}
+            <input type="range" min="1" max="100" value={rank} onChange={e=>setRank(Number(e.target.value))} />
+            <strong>{pct(rank)} ms</strong>
+          </label>
+        </div>
+        <div className="grid grid-cols-4 gap-4 md:grid-cols-7">
+          {Object.entries({Min:pct(1),Mean:mean,P50:pct(50),P90:pct(90),P95:pct(95),P99:pct(99),Max:pct(100)}).map(([name,value])=>
+            <div key={name}><p className="text-xs text-muted-foreground">{name}</p><strong className="text-lg tabular-nums">{value}</strong></div>)}
+        </div>
+        <p className="text-xs text-muted-foreground">{latest ? `Latest batch · ${latest.count} submissions · ${latest.skew} ms dispatch spread · ${latest.id}` : 'Dispatch spread requires two measured submissions for one master event.'}</p>
+      </CardContent></Card>
 
       <Card>
         <CardHeader><CardTitle>Per-Client Submission vs Worker Latency (ms)</CardTitle></CardHeader>
         <CardContent className="h-72">
           <ResponsiveContainer width="100%" height="100%">
-            <BarChart data={executions}>
+            <BarChart data={measured}>
               <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
               <XAxis dataKey="client_name" stroke="hsl(var(--muted-foreground))" fontSize={11} />
               <YAxis stroke="hsl(var(--muted-foreground))" fontSize={11} />

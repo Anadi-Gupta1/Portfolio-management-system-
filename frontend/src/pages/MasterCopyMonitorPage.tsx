@@ -174,7 +174,7 @@ export const MasterCopyMonitorPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-xl font-bold tracking-tight">Master Copy-Trading Monitor</h1>
+          <h1 className="text-xl font-bold tracking-tight">Master Copy-Trading Monitor</h1><MonitorClock />
           <p className="text-xs text-muted-foreground">
             Trade directly on SharkExchange. ApexSync listens to your Master API and automatically replicates trades to eligible SharkExchange client accounts.
           </p>
@@ -308,7 +308,7 @@ export const MasterCopyMonitorPage: React.FC = () => {
                     <th className="py-2 pr-3">Pair</th>
                     <th className="py-2 pr-3">Filled</th>
                     <th className="py-2 pr-3">Avg Price</th>
-                    <th className="py-2 pr-3">Latency</th>
+                    <th className="py-2 pr-3">Dispatch UTC</th><th className="py-2 pr-3">Latency</th>
                     <th className="py-2">Status</th>
                   </tr>
                 </thead>
@@ -319,7 +319,7 @@ export const MasterCopyMonitorPage: React.FC = () => {
                       <td className="py-2 pr-3">{ex.symbol}</td>
                       <td className="py-2 pr-3">{ex.filled_quantity}/{ex.requested_quantity}</td>
                       <td className="py-2 pr-3">{formatUSDT(ex.avg_fill_price)}</td>
-                      <td className="py-2 pr-3">{ex.worker_latency_ms} ms</td>
+                      <td className="py-2 pr-3 font-mono">{ex.dispatched_at ? new Date(ex.dispatched_at).toISOString().slice(11,23) : "—"}</td><td className="py-2 pr-3">{ex.dispatched_at ? ex.worker_latency_ms+" ms" : "—"}</td>
                       <td className="py-2">
                         <Badge variant={ex.status === 'FILLED' ? 'success' : ex.status === 'PARTIALLY_FILLED' ? 'warning' : 'destructive'}>
                           {ex.status === 'FILLED' ? <CheckCircle2 className="mr-1 h-3 w-3" /> : <AlertTriangle className="mr-1 h-3 w-3" />}
@@ -395,3 +395,14 @@ export const MasterCopyMonitorPage: React.FC = () => {
     </div>
   );
 };
+
+function MonitorClock() {
+  const [now, setNow] = useState(() => new Date());
+  React.useEffect(() => {
+    const timer = window.setInterval(() => setNow(new Date()), 100);
+    return () => window.clearInterval(timer);
+  }, []);
+  return <time className="font-mono text-xs tabular-nums text-muted-foreground" dateTime={now.toISOString()}>
+    {now.toISOString().slice(11,23)} UTC · Device clock
+  </time>;
+}

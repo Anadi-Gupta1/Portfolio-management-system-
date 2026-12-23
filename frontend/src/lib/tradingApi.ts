@@ -59,6 +59,7 @@ export interface ExecutionJobResult {
   exchange_order_id?: string;
   error_code?: string;
   error_message?: string;
+  dispatched_at?: string;
   worker_latency_ms: number;
   api_submission_ms: number;
   fill_time?: string;
