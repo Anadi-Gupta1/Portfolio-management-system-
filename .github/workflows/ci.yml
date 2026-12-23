@@ -60,9 +60,12 @@ jobs:
           --health-retries 5
     steps:
       - uses: actions/checkout@v4
-      - name: Apply Supabase/PostgreSQL migrations 001-008
+      - name: Apply Supabase/PostgreSQL migrations
         run: |
           for f in supabase/migrations/*.sql; do
+            if [[ "$f" == */009_* ]]; then
+              PGPASSWORD=ci_password psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f supabase/compat/before_009.sql
+            fi
             echo "Applying $f..."
             PGPASSWORD=ci_password psql -h localhost -U postgres -d postgres -v ON_ERROR_STOP=1 -f "$f"
           done

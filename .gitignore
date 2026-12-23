@@ -28,3 +28,4 @@ frontend/coverage/
 frontend/playwright-report/
 frontend/test-results/
 *.out
+*.tsbuildinfo
