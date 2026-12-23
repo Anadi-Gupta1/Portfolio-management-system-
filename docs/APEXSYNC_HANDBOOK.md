@@ -11,17 +11,48 @@
 ApexSync is an **exchange-driven, multi-tenant copy-trading platform**. The Master Trader places trades directly on the exchange's official UI/app (e.g., SharkExchange). ApexSync listens to the Master's authenticated private stream, normalizes and persists events durably in PostgreSQL, validates every client account independently, and dispatches parallel client orders through each client's own encrypted API credentials.
 
 ```mermaid
-flowchart LR
-    Master["Master Trader\n(Official Exchange UI)"] -->|Places Order / Exit| Shark["SharkExchange\n(REST + Socket.IO)"]
-    Shark -->|"/auth-stream/{listenKey}\n+ REST Fallback"| Listener["ListenerManager\n(Per-Org SharkMasterListener)"]
-    Listener -->|"ComputeDeltaAndPersistMasterEvent\n(Deduplication + Cursor)"| PG[("PostgreSQL / Supabase\nRLS + Migrations 001–011")]
-    Listener -->|"DetectedMasterEvent"| TradingSvc["trading.Service\n(Sizing + Risk + Outbox)"]
-    TradingSvc -->|"PersistCopyCommandAndJobs"| PG
-    PG -->|"app_claim_queued_execution_jobs\n(FOR UPDATE SKIP LOCKED + 30s Lease)"| Pool["execution.WorkerPool\n(Bounded Workers + Per-Exchange Semaphores)"]
-    Pool -->|"PlaceOrder / CancelOrder / GetOrderStatus"| Exch["Exchange Adapters\n(Shark, Binance, Bybit, OKX, Mock)"]
-    Pool -->|"JobResult + AttemptRecord"| TradingSvc
-    TradingSvc -->|"EXECUTION_UPDATE / MASTER_EVENT_DETECTED"| WS["websocket.Hub\n(/ws)"]
-    WS --> UI["React Dashboard\n(Vite + TypeScript + TanStack Query)"]
+flowchart TB
+    subgraph External["External Systems"]
+        MasterUI["Master Trader\n(Official SharkExchange UI)"]
+        Shark["SharkExchange\n(REST API + Socket.IO /auth-stream)"]
+        Supa["Supabase Auth\n(JWT + TOTP AAL2 MFA)"]
+        Providers["Email (Resend) &\nWhatsApp Cloud API"]
+    end
+
+    subgraph Backend["ApexSync Go Backend (Gin + pgx/v5)"]
+        Auth["middleware.Auth\n+ RequireAAL2"]
+        Mgr["ListenerManager\n(Per-Org SharkMasterListener)"]
+        Svc["trading.Service\n(Sizing, Sync, P&L, Reports)"]
+        Risk["risk.Validate\n(Per-Account Gate)"]
+        Pool["execution.WorkerPool\n(Bounded Workers + Per-Exch Semaphores)"]
+        Adapters["Exchange Adapters\n(Shark, Binance, Bybit, OKX, Mock)"]
+        Notif["notifications.Service\n(Async Non-Blocking)"]
+        Hub["websocket.Hub\n(/ws Real-Time Push)"]
+    end
+
+    subgraph Data["PostgreSQL 15+/18 (Supabase RLS, Migrations 001–011)"]
+        DB[("Organizations, Accounts,\nAAD Credentials, Master Events,\nExecution Jobs, Attempts,\nPositions, Latency, Audit")]
+    end
+
+    subgraph Frontend["React 18 + Vite + TypeScript Dashboard"]
+        UI["Master Copy Monitor · Clients · Exchanges\nPositions · Latency P1–P100 · P&L · Risk"]
+    end
+
+    MasterUI -->|"1. Places Order / Exit"| Shark
+    Shark -->|"2. Socket.IO Event / REST Fallback"| Mgr
+    Mgr -->|"3. Persist & Deduplicate"| DB
+    Mgr -->|"4. DetectedMasterEvent"| Svc
+    Svc -->|"5. Validate Each Client"| Risk
+    Svc -->|"6. Persist Copy Command & Jobs"| DB
+    DB -->|"7. FOR UPDATE SKIP LOCKED + 30s Lease"| Pool
+    Pool -->|"8. PlaceOrder / CancelOrder / Reconcile"| Adapters
+    Adapters <-->|"9. Signed HTTPS"| Shark
+    Pool -->|"10. JobResult & AttemptRecord"| Svc
+    Svc -->|"11. Update Positions & Latency"| DB
+    Svc -->|"12. Async Alert"| Notif --> Providers
+    Svc -->|"13. Broadcast"| Hub --> UI
+    UI <-->|"REST + AAL2 JWT"| Auth --> Svc
+    Auth <--> Supa
 ```
 
 ### Technology Stack
@@ -31,7 +62,49 @@ flowchart LR
 
 ---
 
-## 2. End-to-End Trading & Synchronization Workflow
+## 2. Data Flow Diagrams (DFD)
+
+### 2.1 DFD Level 0 — Context Diagram
+
+```mermaid
+flowchart LR
+    M(["Master Trader\n(External)"]) -->|"Trade on Exchange UI\n& Master Config"| SYS[["ApexSync\nCopy-Trading Platform"]]
+    C(["Client User\n(External)"]) -->|"Authorization, API Keys,\nSync & Reports"| SYS
+    SYS -->|"Live Executions,\nPositions, P&L, Alerts"| M
+    SYS -->|"Account Status, Executions,\nP&L, Notifications"| C
+    EX(["SharkExchange\n(External)"]) <-->|"Socket.IO Events,\nSigned REST Orders/Cancels"| SYS
+    SA(["Supabase Auth\n(External)"]) <-->|"JWT & AAL2 Verification"| SYS
+```
+
+### 2.2 DFD Level 1 — Core Subsystems & Data Stores
+
+```mermaid
+flowchart TB
+    M(["Master Trader"]) -->|"Connect Master / Policy"| P1(["1.0 Auth & Account\nManagement"])
+    C(["Client User"]) -->|"Authorize / Rotate Keys"| P1
+    P1 -->|"Encrypted AAD Envelope"| D2[("D2: encrypted_exchange_credentials\n& client_accounts")]
+
+    EX(["SharkExchange"]) -->|"Socket.IO / REST Orders"| P2(["2.0 Master Listener\n& Normalization"])
+    P2 -->|"Persist & Deduplicate"| D1[("D1: master_detected_events\n& master_order_copy_state")]
+    P2 -->|"Normalized Delta / Cancel"| P3(["3.0 Replication &\nRisk Engine"])
+
+    D2 -->|"Account State, Limits, Sync"| P3
+    P3 -->|"Persist Jobs (QUEUED)"| D3[("D3: master_trade_commands,\nexecution_jobs & attempts")]
+
+    D3 -->|"Claim (SKIP LOCKED)"| P4(["4.0 Parallel Worker Pool\n& Reconciliation"])
+    D2 -->|"Decrypt Creds (Worker Only)"| P4
+    P4 <-->|"Signed PlaceOrder / Cancel / Status"| EX
+    P4 -->|"Update Job Lifecycle & Attempts"| D3
+    P4 -->|"Fill Results"| P5(["5.0 Position, P&L,\nLatency & Alerts"])
+
+    P5 -->|"Persist Fills, Positions, Metrics"| D4[("D4: managed_positions,\nlatency_metrics, notifications")]
+    D4 -->|"WS Push & REST Reports"| M
+    D4 -->|"Scoped Client Views"| C
+```
+
+---
+
+## 3. End-to-End Trading & Synchronization Workflow
 
 ```mermaid
 sequenceDiagram
@@ -70,7 +143,39 @@ sequenceDiagram
 
 ---
 
-## 3. Features, Roles & Operator/Client Actions
+## 4. Execution Job State Machine & Crash Recovery
+
+```mermaid
+stateDiagram-v2
+    [*] --> QUEUED: PersistCopyCommandAndJobs
+    QUEUED --> CLAIMED: app_claim_queued_execution_jobs (30s lease)
+    CLAIMED --> SUBMITTING: Worker acquires exchange semaphore
+    SUBMITTING --> ACCEPTED: Exchange accepts (unfilled)
+    SUBMITTING --> PARTIALLY_FILLED: Partial fill returned
+    SUBMITTING --> FILLED: Full fill confirmed
+    SUBMITTING --> REJECTED: Exchange rejected (no retry)
+    SUBMITTING --> FAILED: Rate limit / transient error (retry w/ backoff)
+    SUBMITTING --> RECONCILIATION_REQUIRED: Timeout / Ambiguous / Expired lease
+
+    ACCEPTED --> PARTIALLY_FILLED: Fill update
+    ACCEPTED --> FILLED: Final fill
+    ACCEPTED --> CANCEL_PENDING: Master ON_ACCEPT cancel
+    PARTIALLY_FILLED --> FILLED: Remaining filled
+    PARTIALLY_FILLED --> CANCEL_PENDING: Master ON_ACCEPT cancel
+
+    CANCEL_PENDING --> CANCELLED: Exchange CancelOrder ACK
+    CANCEL_PENDING --> FILLED: Filled before cancel
+    CANCEL_PENDING --> RECONCILIATION_REQUIRED: Cancel / status lookup failed
+
+    FAILED --> CLAIMED: Retry claim (attempt < max_attempts)
+    RECONCILIATION_REQUIRED --> ACCEPTED: reconcileOnly (GetOrderStatus)
+    RECONCILIATION_REQUIRED --> FILLED: reconcileOnly confirmed fill
+    RECONCILIATION_REQUIRED --> CANCELLED: reconcileOnly confirmed cancel
+```
+
+---
+
+## 5. Features, Roles & Operator/Client Actions
 
 | Role | Key Capabilities & Endpoints |
 |---|---|
@@ -78,13 +183,21 @@ sequenceDiagram
 | **Client** (`client`) | Authenticate independently, grant or revoke copy-trading authorization (`POST /api/v1/accounts/:id/authorize`, `/revoke-authorization`), rotate their own API credentials (`POST /api/v1/accounts/:id/rotate-credentials`), trigger manual account sync (`POST /api/v1/accounts/:id/sync`), pause/resume automated trading (`POST /api/v1/accounts/:id/toggle-automation`), revoke API keys (`POST /api/v1/accounts/:id/revoke`), and view their own executions, positions, and P&L. |
 | **Platform Admin** (`platform_admin`) | Organization-level oversight, emergency stop control, permission verification, and audit access (never sees plaintext API secrets). |
 
-### Security & Authentication Gates
+### Security & AAD Envelope Encryption Flow
+
+```mermaid
+flowchart LR
+    Plain["Plaintext APIKey + APISecret"] -->|"Random 32B DEK\n+ 12B Nonce"| SealData["AES-256-GCM Seal\nAAD = v2|org|acct|owner|exch|rev|purpose"]
+    KEK["Master KEK (32B)"] -->|"12B Nonce + AAD"| WrapDEK["Wrap DEK (AES-256-GCM)"]
+    SealData --> Store[("encrypted_exchange_credentials\nciphertext_blob, encrypted_dek, nonce")]
+    WrapDEK --> Store
+```
+
 - **Supabase Auth + AAL2 MFA ([middleware.go](file:///d:/code/portfolio%20management%20platform/backend/internal/middleware/middleware.go)):** Validates JWTs locally or via Supabase `/auth/v1/user` (`verifyWithSupabaseServer`). `RequireAAL2(cfg)` enforces `aal2` on all sensitive credential, authorization, risk, and master endpoints in `PAPER`/`LIVE`/production. Local `POST /api/v1/auth/login` is disabled (`403 AUTH_DISABLED`) in `production` and `LIVE` mode.
-- **AES-256-GCM Envelope Encryption ([crypto.go](file:///d:/code/portfolio%20management%20platform/backend/internal/security/crypto.go)):** Each credential record generates a random 32-byte DEK wrapped by the 32-byte KEK, bound via Additional Authenticated Data (`CredentialContext` format v2: org, account, owner, exchange, revision, purpose) with v1 backward compatibility and `RedactSecrets` log scrubbing.
 
 ---
 
-## 4. Core Backend Logic & Module Reference
+## 6. Core Backend Logic & Module Reference
 
 1. **Master Stream & Normalization ([shark_listener.go](file:///d:/code/portfolio%20management%20platform/backend/internal/listener/shark_listener.go), [manager.go](file:///d:/code/portfolio%20management%20platform/backend/internal/listener/manager.go))**
    - `ListenerManager` isolates independent `SharkMasterListener` instances by `(organizationID, masterConnectionID)`.
@@ -108,7 +221,7 @@ sequenceDiagram
 
 ---
 
-## 5. Database Schema & Migrations (`001`–`011`)
+## 7. Database Schema & Migrations (`001`–`011`)
 
 Located in [supabase/migrations](file:///d:/code/portfolio%20management%20platform/supabase/migrations):
 - `001`–`004`: Core tenant schema (`organizations`, `profiles`, `clients`, `client_accounts`, `encrypted_exchange_credentials`, `master_trade_commands`, `execution_jobs`, `execution_attempts`, `managed_positions`, `latency_metrics`, `audit_logs`, `emergency_stop_events`), RLS policies, indexes/functions, and exchange seeds.
@@ -118,7 +231,7 @@ Located in [supabase/migrations](file:///d:/code/portfolio%20management%20platfo
 
 ---
 
-## 6. Tests & Verified Results
+## 8. Tests & Verified Results
 
 All checks below were executed on branch `abhigyan6/apexsync-enhancements` inside WSL Ubuntu (`go1.23.6` / `go1.25.0`, `PostgreSQL 18.7`) and Windows (`Node v26.13.1`):
 
