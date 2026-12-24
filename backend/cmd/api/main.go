@@ -64,7 +64,11 @@ func main() {
 		registry.Register(exchanges.NewSharkAdapter(cfg.SharkBaseURL, cfg.SharkTimeout))
 		registry.Register(exchanges.NewBinanceAdapter(cfg.BinanceBaseURL, cfg.BinanceTimeout))
 		registry.Register(exchanges.NewBybitAdapter(cfg.BybitBaseURL, cfg.BybitTimeout))
-		registry.Register(exchanges.NewDeltaIndiaAdapter(8 * time.Second))
+		if cfg.DeltaIndiaLiveEnabled {
+			registry.Register(exchanges.NewDeltaLiveAdapter(8*time.Second, cfg.DeltaIndiaApprovalFile))
+		} else {
+			registry.Register(exchanges.NewDeltaIndiaAdapter(8 * time.Second))
+		}
 		registry.Register(exchanges.NewOKXAdapter(cfg.OKXBaseURL, cfg.OKXTimeout))
 	} else {
 		// DEMO and PAPER modes strictly use isolated mock/paper adapters — never live credentials

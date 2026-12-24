@@ -14,6 +14,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/shopspring/decimal"
 	"github.com/trading-platform/backend/internal/config"
 	"github.com/trading-platform/backend/internal/database"
 	"github.com/trading-platform/backend/internal/exchanges"
@@ -25,8 +26,18 @@ import (
 )
 
 // Typed Shark events enter through the actual listener parser. No exchange
-// networking is required. Clients use the PAPER adapter, including a lost ACK.
+// networking is required. The LIVE case uses an isolated HTTP transport.
+type workflowAdapter struct{ *exchanges.MockAdapter }
+
+func (a workflowAdapter) GetPositions(_ context.Context, _ exchanges.Credentials, s string) ([]exchanges.Position, error) {
+	return []exchanges.Position{{PositionID: "fixture", Symbol: s, Side: "LONG", MarketType: "FUTURES", Quantity: decimal.New(1, -2)}}, nil
+}
 func TestExchangeWorkflow(t *testing.T) {
+	for _, mode := range []config.TradingMode{config.ModePaper, config.ModeLive} {
+		t.Run(string(mode), func(t *testing.T) { runExchangeWorkflow(t, mode) })
+	}
+}
+func runExchangeWorkflow(t *testing.T, mode config.TradingMode) {
 	if !strings.HasPrefix(os.Getenv("APEX_FLOW_DB"), "apex_") || os.Getenv("PGDATABASE") != os.Getenv("APEX_FLOW_DB") || !strings.HasPrefix(os.Getenv("PGHOST"), "/") {
 		t.Skip("requires isolated local PostgreSQL")
 	}
@@ -45,6 +56,9 @@ func TestExchangeWorkflow(t *testing.T) {
 	exec := func(sql string, args ...any) { t.Helper(); _, err := pool.Exec(ctx, sql, args...); check(err) }
 	org := uuid.NewString()
 	exec("insert into organizations(id,name,slug,trading_mode) values($1,'fixture',$2,'PAPER')", org, org)
+	if mode == config.ModeLive {
+		exec("update organizations set trading_mode='LIVE',live_trading_enabled=true where id=$1", org)
+	}
 	member := func(role string) string {
 		id := uuid.NewString()
 		exec("insert into profiles(id,email,full_name) values($1,$2,'fixture')", id, id+"@example.invalid")
@@ -61,12 +75,18 @@ func TestExchangeWorkflow(t *testing.T) {
 	local := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("[]")) }))
 	defer local.Close()
 	adapter := exchanges.NewSharkAdapter(local.URL, time.Second)
-	cfg := &config.Config{TradingMode: config.ModePaper, WorkerPoolSize: 4, MaxConcurrencyPerExch: 4, ExecutionTimeout: 2 * time.Second, SharkBaseURL: local.URL, SharkTimeout: time.Second}
+	cfg := &config.Config{TradingMode: mode, LiveTradingEnabled: mode == config.ModeLive, DeltaIndiaLiveEnabled: mode == config.ModeLive, WorkerPoolSize: 4, MaxConcurrencyPerExch: 4, ExecutionTimeout: 2 * time.Second, SharkBaseURL: local.URL, SharkTimeout: time.Second}
 	reg := exchanges.NewRegistry()
 	mock := exchanges.NewMockAdapter("shark", "fixture")
 	mock.SetFailureMode("client-1", exchanges.MockTimeout)
-	reg.Register(mock)
-	reg.Register(exchanges.NewMockAdapter(exchanges.DeltaIndia, "India fixture"))
+	delta := exchanges.NewMockAdapter(exchanges.DeltaIndia, "India fixture")
+	if mode == config.ModeLive {
+		reg.Register(workflowAdapter{mock})
+		reg.Register(deltaWorkflowFixture(t))
+	} else {
+		reg.Register(mock)
+		reg.Register(delta)
+	}
 	start := func() *Service {
 		logger := slog.Default()
 		s := NewService(cfg, logger, reg, websocket.NewHub(cfg, logger), notifications.NewService(logger))
@@ -152,7 +172,7 @@ func TestExchangeWorkflow(t *testing.T) {
 	if len(start().ListPositions(org, "master_trader", "")) != 0 {
 		t.Fatal("exit left exposure")
 	}
-	rows, err := repository.Report(ctx, db, org, master, "master_trader", "", "PAPER", time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
+	rows, err := repository.Report(ctx, db, org, master, "master_trader", "", string(mode), time.Now().Add(-time.Hour), time.Now().Add(time.Hour))
 	check(err)
 	if len(rows) != 3 || rows[2].Confirmations != 2 || rows[0].Confirmations != 2 || rows[1].Confirmations != 2 {
 		t.Fatal(rows)

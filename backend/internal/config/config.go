@@ -17,12 +17,14 @@ const (
 )
 
 type Config struct {
-	AppEnv                string
-	Port                  string
-	LogLevel              string
-	TradingMode           TradingMode
-	LiveTradingEnabled    bool
-	DefaultReportTimezone string
+	AppEnv                 string
+	Port                   string
+	LogLevel               string
+	TradingMode            TradingMode
+	LiveTradingEnabled     bool
+	DeltaIndiaLiveEnabled  bool
+	DeltaIndiaApprovalFile string
+	DefaultReportTimezone  string
 
 	CORSAllowedOrigins []string
 	RateLimitRPS       float64
@@ -69,20 +71,22 @@ func Load() (*Config, error) {
 	}
 
 	cfg := &Config{
-		AppEnv:                getEnv("APP_ENV", "development"),
-		Port:                  getEnv("APP_PORT", "8080"),
-		LogLevel:              getEnv("LOG_LEVEL", "info"),
-		TradingMode:           mode,
-		LiveTradingEnabled:    liveEnabled,
-		DefaultReportTimezone: getEnv("DEFAULT_REPORT_TIMEZONE", "Asia/Kolkata"),
-		CORSAllowedOrigins:    strings.Split(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:5173"), ","),
-		RateLimitRPS:          getEnvFloat("RATE_LIMIT_RPS", 30),
-		RateLimitBurst:        getEnvInt("RATE_LIMIT_BURST", 60),
-		RequestTimeout:        time.Duration(getEnvInt("REQUEST_TIMEOUT_SECONDS", 15)) * time.Second,
-		DatabaseURL:           getEnv("DATABASE_URL", ""),
-		DBMaxConns:            int32(getEnvInt("DB_MAX_CONNS", 25)),
-		DBMinConns:            int32(getEnvInt("DB_MIN_CONNS", 5)),
-		AuthURL:               os.Getenv("SUPABASE_URL"), AuthKey: os.Getenv("SUPABASE_PUBLISHABLE_KEY"),
+		AppEnv:                 getEnv("APP_ENV", "development"),
+		Port:                   getEnv("APP_PORT", "8080"),
+		LogLevel:               getEnv("LOG_LEVEL", "info"),
+		TradingMode:            mode,
+		LiveTradingEnabled:     liveEnabled,
+		DeltaIndiaLiveEnabled:  mode == ModeLive && liveEnabled && getEnvBool("DELTA_INDIA_LIVE_ENABLED", false),
+		DeltaIndiaApprovalFile: strings.TrimSpace(os.Getenv("DELTA_INDIA_APPROVAL_FILE")),
+		DefaultReportTimezone:  getEnv("DEFAULT_REPORT_TIMEZONE", "Asia/Kolkata"),
+		CORSAllowedOrigins:     strings.Split(getEnv("CORS_ALLOWED_ORIGINS", "http://localhost:5173"), ","),
+		RateLimitRPS:           getEnvFloat("RATE_LIMIT_RPS", 30),
+		RateLimitBurst:         getEnvInt("RATE_LIMIT_BURST", 60),
+		RequestTimeout:         time.Duration(getEnvInt("REQUEST_TIMEOUT_SECONDS", 15)) * time.Second,
+		DatabaseURL:            getEnv("DATABASE_URL", ""),
+		DBMaxConns:             int32(getEnvInt("DB_MAX_CONNS", 25)),
+		DBMinConns:             int32(getEnvInt("DB_MIN_CONNS", 5)),
+		AuthURL:                os.Getenv("SUPABASE_URL"), AuthKey: os.Getenv("SUPABASE_PUBLISHABLE_KEY"),
 		SupabaseJWTSecret:      getEnv("SUPABASE_JWT_SECRET", ""),
 		SupabaseJWTIssuer:      getEnv("SUPABASE_JWT_ISSUER", ""),
 		SupabaseJWTAudience:    getEnv("SUPABASE_JWT_AUDIENCE", "authenticated"),
@@ -103,6 +107,9 @@ func Load() (*Config, error) {
 		OKXTimeout:             time.Duration(getEnvInt("OKX_TIMEOUT_MS", 8000)) * time.Millisecond,
 	}
 
+	if cfg.DeltaIndiaLiveEnabled && cfg.DeltaIndiaApprovalFile == "" {
+		return nil, fmt.Errorf("DELTA_INDIA_APPROVAL_FILE required for live Delta clients")
+	}
 	return cfg, nil
 }
 

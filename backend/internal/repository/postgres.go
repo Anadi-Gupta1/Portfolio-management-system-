@@ -928,6 +928,7 @@ func (r *PostgresRepository) UpsertMasterPosition(ctx context.Context, pos liste
 
 // ClaimedExecutionJob represents a row claimed from execution_jobs using FOR UPDATE SKIP LOCKED.
 type ClaimedExecutionJob struct {
+	DeltaPrice                            decimal.Decimal
 	PreviousQty, PreviousAvg, PreviousFee decimal.Decimal
 	CredentialRevision                    int
 	ID                                    string
@@ -1050,7 +1051,9 @@ func (r *PostgresRepository) ClaimExpiredOrReconcilableJobs(ctx context.Context,
 			SELECT ej.id
 			FROM execution_jobs ej
 			WHERE ej.trading_mode=$3 AND (ej.status IN ('SUBMITTING','SUBMITTED','ACCEPTED','PARTIALLY_FILLED','UNKNOWN','RECONCILIATION_REQUIRED')
- OR (ej.status IN ('CLAIMED','FAILED') AND ej.submitted_at IS NOT NULL))
+ OR (ej.status IN ('CLAIMED','FAILED') AND ej.submitted_at IS NOT NULL)
+ OR (ej.status='CANCEL_PENDING' AND ej.trading_mode='LIVE' AND ej.submitted_at IS NOT NULL
+ AND ej.exchange_id=(SELECT id FROM exchanges WHERE code='delta_india')))
  AND (ej.next_retry_at IS NULL OR ej.next_retry_at<=now()) AND (ej.lease_expires_at IS NULL OR ej.lease_expires_at<now())
  ORDER BY ej.updated_at ASC
 			FOR UPDATE SKIP LOCKED

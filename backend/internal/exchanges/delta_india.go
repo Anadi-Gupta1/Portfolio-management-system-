@@ -60,12 +60,13 @@ func DeltaContracts(symbol, kind string, qty decimal.Decimal, price *decimal.Dec
 }
 
 type DeltaIndiaAdapter struct {
-	base   string
-	client *http.Client
+	approvalFile string
+	base         string
+	client       *http.Client
 }
 
 func NewDeltaIndiaAdapter(timeout time.Duration) *DeltaIndiaAdapter {
-	return &DeltaIndiaAdapter{"https://api.india.delta.exchange", &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
+	return &DeltaIndiaAdapter{base: "https://api.india.delta.exchange", client: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}
 }
 
 func (*DeltaIndiaAdapter) Code() string { return DeltaIndia }
@@ -134,6 +135,9 @@ func (a *DeltaIndiaAdapter) call(ctx context.Context, c *Credentials, method, pa
 func (a *DeltaIndiaAdapter) ValidateCredentials(ctx context.Context, c Credentials) (string, bool, error) {
 	// Wallet access proves authentication only. Never grant trading based on a read.
 	_, err := a.GetBalances(ctx, c)
+	if err == nil && a.approved(c.APIKey) {
+		return "READ_TRADE", true, nil
+	}
 	return "UNKNOWN", false, err
 }
 
@@ -155,6 +159,10 @@ func (a *DeltaIndiaAdapter) GetBalances(ctx context.Context, c Credentials) ([]B
 }
 
 func (a *DeltaIndiaAdapter) product(ctx context.Context, s string, reduce bool) (int64, error) {
+	return a.lookupProduct(ctx, s, reduce, true)
+}
+
+func (a *DeltaIndiaAdapter) lookupProduct(ctx context.Context, s string, reduce, submitting bool) (int64, error) {
 	spec, ok := deltaSpecs[s]
 	if !ok {
 		return 0, ErrUnsupportedOperation
@@ -177,10 +185,10 @@ func (a *DeltaIndiaAdapter) product(ctx context.Context, s string, reduce bool) 
 	if err := a.call(ctx, nil, "GET", "/v2/products/"+symbol, nil, &p); err != nil {
 		return 0, err
 	}
-	if p.ID <= 0 || p.Symbol != symbol || p.Base+"/USD" != s || p.Settlement.Symbol != "USD" || p.Type != "perpetual_futures" || p.Notional != "vanilla" || !p.Unit.Equal(spec.unit) || !p.Tick.Equal(spec.tick) {
+	if p.ID <= 0 || p.Symbol != symbol || p.Base+"/USD" != s || p.Settlement.Symbol != "USD" || p.Type != "perpetual_futures" || p.Notional != "vanilla" || !p.Unit.Equal(spec.unit) || !p.Tick.Equal(a.spec(s).tick) {
 		return 0, errDeltaResponse
 	}
-	if !reduce && (p.State != "live" || p.Status != "operational" || p.Specs.Reduce) {
+	if submitting && (p.State != "live" || p.Status != "operational" || (!reduce && p.Specs.Reduce)) {
 		return 0, ErrAdapterPaused
 	}
 	return p.ID, nil
@@ -196,7 +204,12 @@ func (a *DeltaIndiaAdapter) GetTicker(ctx context.Context, s string) (*Ticker, e
 		return nil, ErrUnsupportedOperation
 	}
 	var row struct {
-		Close  decimal.Decimal
+		Close     decimal.Decimal
+		Timestamp int64
+		Quotes    struct {
+			Bid decimal.Decimal `json:"best_bid"`
+			Ask decimal.Decimal `json:"best_ask"`
+		}
 		Symbol string
 	}
 	if err := a.call(ctx, nil, "GET", "/v2/tickers/"+strings.ReplaceAll(s, "/", ""), nil, &row); err != nil {
@@ -205,5 +218,5 @@ func (a *DeltaIndiaAdapter) GetTicker(ctx context.Context, s string) (*Ticker, e
 	if row.Symbol != strings.ReplaceAll(s, "/", "") || !row.Close.IsPositive() {
 		return nil, errDeltaResponse
 	}
-	return &Ticker{Symbol: s, LastPrice: row.Close, Timestamp: time.Now().UTC()}, nil
+	return &Ticker{Symbol: s, LastPrice: row.Close, BidPrice: row.Quotes.Bid, AskPrice: row.Quotes.Ask, Timestamp: time.UnixMicro(row.Timestamp).UTC()}, nil
 }

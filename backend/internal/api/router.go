@@ -260,7 +260,7 @@ func NewRouter(
 						"docs_url":       "https://docs.sharkexchange.in/",
 					},
 					{
-						"code": "delta_india", "name": "Delta Exchange India", "adapter_status": "PREPARED_UNVERIFIED", "is_enabled": cfg.TradingMode != config.ModeLive, "is_paused": registry.IsPaused("delta_india"), "docs_url": "https://docs.delta.exchange/",
+						"code": "delta_india", "name": "Delta Exchange India", "adapter_status": "FUTURES_CLIENT", "is_enabled": cfg.TradingMode != config.ModeLive || cfg.DeltaIndiaLiveEnabled, "is_paused": registry.IsPaused("delta_india"), "docs_url": "https://docs.delta.exchange/",
 					},
 					{
 						"code":           "binance",

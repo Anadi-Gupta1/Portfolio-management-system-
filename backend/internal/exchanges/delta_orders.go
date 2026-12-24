@@ -55,18 +55,23 @@ func (a *DeltaIndiaAdapter) PlaceOrder(ctx context.Context, c Credentials, r Ord
 	if r.MarketType != "FUTURES" || (r.Side != "BUY" && r.Side != "SELL") || !deltaClientID.MatchString(r.ClientOrderID) {
 		return nil, ErrOrderRejected
 	}
-	n, err := DeltaContracts(r.Symbol, r.OrderType, r.Quantity, r.Price)
+	guard := r.DeltaProtection
+	if guard == nil || guard.ProductID <= 0 || !guard.Price.IsPositive() || !time.Now().Before(guard.Expires) || (a.base != deltaTestnet && !a.approved(c.APIKey)) {
+		return nil, ErrOrderRejected
+	}
+	if r.OrderType != "MARKET" && (r.OrderType != "LIMIT" || r.Price == nil || !r.Price.Equal(guard.Price)) {
+		return nil, ErrOrderRejected
+	}
+	n, err := DeltaContracts(r.Symbol, "MARKET", r.Quantity, nil)
 	if err != nil {
 		return nil, err
 	}
-	pid, err := a.product(ctx, r.Symbol, r.ReduceOnly)
-	if err != nil {
-		return nil, err
-	}
+	pid := guard.ProductID
 	side := strings.ToLower(r.Side)
-	body := map[string]any{"product_id": pid, "size": n, "side": side, "order_type": strings.ToLower(r.OrderType) + "_order", "reduce_only": r.ReduceOnly, "client_order_id": r.ClientOrderID}
-	if r.OrderType == "LIMIT" {
-		body["limit_price"] = r.Price.String()
+	body := map[string]any{"product_id": pid, "size": n, "side": side, "order_type": "limit_order", "reduce_only": r.ReduceOnly, "client_order_id": r.ClientOrderID}
+	body["limit_price"] = guard.Price.String()
+	if r.OrderType == "MARKET" {
+		body["time_in_force"] = "ioc"
 	}
 	var o deltaOrder
 	start := time.Now()
@@ -96,7 +101,7 @@ func (a *DeltaIndiaAdapter) GetOrderStatus(ctx context.Context, c Credentials, s
 	} else {
 		return nil, ErrOrderRejected
 	}
-	pid, err := a.product(ctx, s, true)
+	pid, err := a.lookupProduct(ctx, s, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -111,7 +116,7 @@ func (a *DeltaIndiaAdapter) GetOrderStatus(ctx context.Context, c Credentials, s
 }
 
 func (a *DeltaIndiaAdapter) GetOpenOrders(ctx context.Context, c Credentials, s string) ([]OrderResponse, error) {
-	pid, err := a.product(ctx, s, true)
+	pid, err := a.lookupProduct(ctx, s, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -134,11 +139,14 @@ func (a *DeltaIndiaAdapter) GetOpenOrders(ctx context.Context, c Credentials, s 
 }
 
 func (a *DeltaIndiaAdapter) CancelOrder(ctx context.Context, c Credentials, s, id string) error {
+	if a.base != deltaTestnet && !a.approved(c.APIKey) {
+		return ErrInvalidPermissions
+	}
 	n, err := strconv.ParseInt(id, 10, 64)
 	if err != nil || n <= 0 {
 		return ErrOrderRejected
 	}
-	pid, err := a.product(ctx, s, true)
+	pid, err := a.lookupProduct(ctx, s, true, false)
 	if err != nil {
 		return err
 	}
@@ -153,7 +161,7 @@ func (a *DeltaIndiaAdapter) CancelOrder(ctx context.Context, c Credentials, s, i
 }
 
 func (a *DeltaIndiaAdapter) GetPositions(ctx context.Context, c Credentials, s string) ([]Position, error) {
-	pid, err := a.product(ctx, s, true)
+	pid, err := a.lookupProduct(ctx, s, true, false)
 	if err != nil {
 		return nil, err
 	}
@@ -175,5 +183,5 @@ func (a *DeltaIndiaAdapter) GetPositions(ctx context.Context, c Credentials, s s
 	if *row.Size < 0 {
 		side = "SHORT"
 	}
-	return []Position{{Symbol: s, MarketType: "FUTURES", Side: side, Quantity: decimal.NewFromInt(*row.Size).Abs().Mul(deltaSpecs[s].unit), EntryPrice: row.Price}}, nil
+	return []Position{{PositionID: strconv.FormatInt(pid, 10), Symbol: s, MarketType: "FUTURES", Side: side, Quantity: decimal.NewFromInt(*row.Size).Abs().Mul(deltaSpecs[s].unit), EntryPrice: row.Price}}, nil
 }

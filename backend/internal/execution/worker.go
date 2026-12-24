@@ -12,6 +12,7 @@ import (
 )
 
 type Job struct {
+	DeltaProtection                       *exchanges.DeltaProtection
 	Resolve                               func(context.Context) (exchanges.Credentials, error)
 	OnDone                                func()
 	PreviousQty, PreviousAvg, PreviousFee decimal.Decimal
@@ -293,15 +294,16 @@ func (p *WorkerPool) executeOne(ctx context.Context, workerID int, job Job) JobR
 	stamp := apiStart.UTC()
 	res.DispatchedAt = &stamp
 	resp, err := adapter.PlaceOrder(reqCtx, job.Credentials, exchanges.OrderRequest{
-		ClientOrderID: job.ClientOrderID,
-		Symbol:        job.Symbol,
-		MarketType:    job.MarketType,
-		Side:          job.Side,
-		OrderType:     job.OrderType,
-		Quantity:      job.Quantity,
-		Price:         job.LimitPrice,
-		ReduceOnly:    job.ReduceOnly,
-		PositionID:    job.PositionID,
+		DeltaProtection: job.DeltaProtection,
+		ClientOrderID:   job.ClientOrderID,
+		Symbol:          job.Symbol,
+		MarketType:      job.MarketType,
+		Side:            job.Side,
+		OrderType:       job.OrderType,
+		Quantity:        job.Quantity,
+		Price:           job.LimitPrice,
+		ReduceOnly:      job.ReduceOnly,
+		PositionID:      job.PositionID,
 	})
 	res.APISubmissionMs = time.Since(apiStart).Milliseconds()
 

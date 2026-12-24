@@ -78,8 +78,15 @@ export const MasterCopyMonitorPage: React.FC = () => {
     refetchInterval: isDemoToken ? false : 3000,
   });
 
+  const { data: exchanges = [] } = useQuery({
+    queryKey: ['exchanges'],
+    queryFn: () => tradingApi.getExchanges(),
+    enabled: !isDemoToken,
+    refetchInterval: 15000,
+  });
+  const deltaReady = exchanges.some((e) => e.code === 'delta_india' && e.is_enabled && !e.is_paused);
   const eligibleClients = accounts.filter((a) =>
-    (a.exchange_code === 'shark' || (a.exchange_code === 'delta_india' && user?.trading_mode === 'PAPER')) &&
+    (a.exchange_code === 'shark' || (a.exchange_code === 'delta_india' && deltaReady && a.permission_status === 'READ_TRADE' && a.withdrawal_disabled && a.balance_available)) &&
     a.connection_status === 'CONNECTED' && a.automated_trading_enabled,
   );
   const ineligibleClients = accounts.filter((a) => !eligibleClients.includes(a));
@@ -176,7 +183,7 @@ export const MasterCopyMonitorPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold tracking-tight">Master Copy-Trading Monitor</h1><MonitorClock />
           <p className="text-xs text-muted-foreground">
-            Trade directly on SharkExchange. ApexSync listens to your Master API and automatically replicates trades to eligible clients. Delta India supports paper futures only.
+            Trade directly on SharkExchange. ApexSync listens to your Master API and automatically replicates trades to eligible clients. Delta India futures · {deltaReady ? user?.trading_mode : 'disabled or paused'}.
           </p>
         </div>
         <div className="flex items-center gap-2">

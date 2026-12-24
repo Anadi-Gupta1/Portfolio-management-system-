@@ -253,7 +253,7 @@ export const ClientsPage: React.FC = () => {
     }
     setConnecting(true);
     try {
-      await tradingApi.connectAccountAPI(
+      const connected = await tradingApi.connectAccountAPI(
         connectTarget.id,
         {
           exchange_code: connectTarget.exchange_code,
@@ -271,7 +271,9 @@ export const ClientsPage: React.FC = () => {
           user?.trading_mode === 'PAPER'
             ? 'Paper connection saved · simulated validation'
             : 'Exchange connection saved',
-        description: `Check permissions and available funds before enabling replication on ${connectTarget.exchange_code.toUpperCase()}.`,
+        description: connectTarget.exchange_code === 'delta_india' && !deltaPaper && connected.permission_status !== 'READ_TRADE'
+          ? 'Pending key approval. Ask the operator to review trading access, then refresh this account.'
+          : `Check permissions and available funds before enabling replication on ${connectTarget.exchange_code.toUpperCase()}.`,
         variant: 'success',
       });
     } catch (err) {
@@ -526,7 +528,7 @@ export const ClientsPage: React.FC = () => {
                     className="h-9 w-full rounded-lg border border-border bg-background px-3 text-xs"
                   >
                     <option value="shark">Shark Exchange (Supported)</option>
-                    <option value="delta_india">Delta Exchange India · Futures client (paper)</option>
+                    <option value="delta_india">Delta Exchange India · Perpetual futures client</option>
                     <option value="binance" disabled>
                       Binance — Disabled (Must match Master SharkExchange)
                     </option>
@@ -614,7 +616,7 @@ export const ClientsPage: React.FC = () => {
               <form onSubmit={handleConnectAPI} className="space-y-3 text-xs">
                 <p className="text-muted-foreground">
                    {connectTarget.exchange_code === 'delta_india' ? (
-                    <>BTC, ETH and SOL perpetual futures only. Live copying is disabled. Test wallet access reads Delta India without saving your keys. {deltaPaper && 'Paper setup uses simulated funds and ignores the key fields.'}</>
+                    <>BTC, ETH and SOL perpetual futures only. Test wallet access reads Delta India without saving your keys. {deltaPaper ? 'Paper setup uses simulated funds. Leave both fields blank for setup.' : 'Live copying requires operator review of this trading key, disabled withdrawals and your copy consent. Market copies can fill partially or expire at the price limit.'}</>
                   ) : <>Credentials are authenticated against {connectTarget.exchange_code.toUpperCase()}{' '}
                   server-side before saving. Never enter an exchange login password. Withdrawals must be
                   disabled.</>}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 	"time"
 
@@ -1211,8 +1212,13 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 		return
 	}
 	var creds exchanges.Credentials
+	var protection *exchanges.DeltaProtection
+	if j.ExchangeCode == exchanges.DeltaIndia && s.cfg.TradingMode == config.ModeLive {
+		protection = &exchanges.DeltaProtection{}
+	}
 	ok := s.pool.Enqueue(execution.Job{
-		OnDone: done,
+		DeltaProtection: protection,
+		OnDone:          done,
 		Resolve: func(ctx context.Context) (exchanges.Credentials, error) {
 			dec, code, err := s.repo.LoadDecryptedCredentials(ctx, j.OrganizationID, owner, "master_trader", j.ClientAccountID)
 			if err != nil || code != j.ExchangeCode || dec.Revision != j.CredentialRevision {
@@ -1222,7 +1228,7 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 			return creds, nil
 		},
 		BeforeSubmit: func(ctx context.Context) error {
-			if (j.ExchangeCode == exchanges.DeltaIndia && s.cfg.TradingMode == config.ModeLive) || s.registry.IsPaused(j.ExchangeCode) || s.IsOrgEmergencyStop(j.OrganizationID) || (s.cfg.TradingMode == config.ModeLive && !s.cfg.LiveTradingEnabled) {
+			if (protection != nil && !s.cfg.DeltaIndiaLiveEnabled) || s.registry.IsPaused(j.ExchangeCode) || s.IsOrgEmergencyStop(j.OrganizationID) || (s.cfg.TradingMode == config.ModeLive && !s.cfg.LiveTradingEnabled) {
 				return fmt.Errorf("stopped")
 			}
 			if s.cfg.TradingMode == config.ModeLive {
@@ -1238,6 +1244,25 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 					if err != nil || !matchesReduction(j, positions) {
 						return fmt.Errorf("position drift")
 					}
+				}
+				if protection != nil {
+					preparer, ok := adapter.(*exchanges.DeltaIndiaAdapter)
+					if !ok {
+						return fmt.Errorf("Delta preflight unavailable")
+					}
+					ref, tolerance, err := s.repo.DeltaReference(ctx, j, owner)
+					if err != nil {
+						return err
+					}
+					*protection, err = preparer.PrepareDelta(ctx, creds, exchanges.OrderRequest{
+						Symbol: j.Symbol, Side: j.Side, MarketType: j.MarketType,
+						OrderType: j.OrderType, Quantity: j.RequestedQuantity, Price: j.LimitPrice,
+						ReduceOnly: j.ReduceOnly, ClientOrderID: j.ClientOrderID,
+					}, ref, tolerance)
+					if err != nil {
+						return err
+					}
+					j.DeltaPrice = protection.Price
 				}
 			}
 			return s.repo.BeginSubmission(ctx, j, owner, string(s.cfg.TradingMode), j.CredentialRevision)
@@ -1396,8 +1421,9 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 		}
 
 		exchOrdID := tgt.ExchangeOrderID
-		if exchOrdID == "" && tgt.ClientOrderID != "" {
-			stResp, stErr := adapter.GetOrderStatus(ctx, creds, tgt.Symbol, "", tgt.ClientOrderID)
+		deltaLive := tgt.ExchangeCode == exchanges.DeltaIndia && s.cfg.TradingMode == config.ModeLive
+		if (exchOrdID == "" || deltaLive) && tgt.ClientOrderID != "" {
+			stResp, stErr := adapter.GetOrderStatus(ctx, creds, tgt.Symbol, exchOrdID, tgt.ClientOrderID)
 			if stErr != nil {
 				// Failed order-status lookup must NEVER mean local cancellation; mark RECONCILIATION_REQUIRED
 				allCancelled = false
@@ -1417,6 +1443,17 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 				continue
 			}
 			if stResp != nil {
+				if deltaLive && (stResp.Status == "CANCELLED" || stResp.Status == "FILLED") {
+					if err := s.repo.MarkJobCancellation(ctx, orgID, masterUserID, tgt.JobID, string(execution.StatusRECONCILIATION_REQUIRED), "confirm final Delta fills", stResp.Status == "CANCELLED"); err != nil {
+						return false, cancelledCount, err
+					}
+					if stResp.Status == "CANCELLED" {
+						cancelledCount++
+					} else {
+						allCancelled = false
+					}
+					continue
+				}
 				exchOrdID = stResp.ExchangeOrderID
 				if stResp.Status == "FILLED" {
 					// Already filled on exchange; preserve filled state rather than cancelling
@@ -1442,7 +1479,7 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 			_ = s.repo.MarkJobCancellation(ctx, orgID, masterUserID, tgt.JobID, string(execution.StatusCANCEL_PENDING), "", false)
 		}
 
-		if exchOrdID == "" {
+		if exchOrdID == "" || (deltaLive && tgt.ClientOrderID == "") {
 			allCancelled = false
 			if firstErr == nil {
 				firstErr = fmt.Errorf("cancellation awaits order identity")
@@ -1463,6 +1500,14 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 			continue
 		}
 
+		if deltaLive {
+			// An acknowledged cancel can include fills since the last poll.
+			if err := s.repo.MarkJobCancellation(ctx, orgID, masterUserID, tgt.JobID, string(execution.StatusRECONCILIATION_REQUIRED), "confirm final Delta fills", true); err != nil {
+				return false, cancelledCount, err
+			}
+			cancelledCount++
+			continue
+		}
 		if s.repo != nil && s.repo.IsAvailable() {
 			_ = s.repo.MarkJobCancellation(ctx, orgID, masterUserID, tgt.JobID, string(execution.StatusCANCELLED), "", true)
 		}
@@ -1566,10 +1611,10 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 		switch acct.ExchangeCode {
 		case "shark":
 		case exchanges.DeltaIndia:
-			// A simulated price parity assumption must never reach live dispatch.
+			// The worker checks the actual Delta quote against the durable Shark event.
 			symbol, ok := exchanges.DeltaTarget(target.Symbol, req.MarketType)
-			if !ok || s.cfg.TradingMode == config.ModeLive {
-				s.recordAudit(orgID, userID, role, "RISK_BLOCKED", "client_account", acct.ID, "Delta India requires a supported paper futures contract")
+			if !ok || (s.cfg.TradingMode == config.ModeLive && !s.cfg.DeltaIndiaLiveEnabled) {
+				s.recordAudit(orgID, userID, role, "RISK_BLOCKED", "client_account", acct.ID, "Delta India disabled or unsupported futures contract")
 				cmdResp.IneligibleCount++
 				continue
 			}
@@ -1661,7 +1706,7 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 				Symbol:        j.Symbol,
 				JobID:         j.JobID,
 				AccountID:     j.AccountID,
-				ClientOrderID: "mc-" + j.JobID[:12],
+				ClientOrderID: copyOrderID(j.ExchangeCode, j.JobID),
 				Qty:           j.RequestedQuantity,
 				ReduceOnly:    req.ReduceOnly || req.Side == "EXIT",
 			})
@@ -1713,7 +1758,7 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 				ReduceOnly:     req.ReduceOnly || req.Side == "EXIT",
 				Quantity:       j.RequestedQuantity,
 				LimitPrice:     req.LimitPrice,
-				ClientOrderID:  "mc-" + j.JobID[:12],
+				ClientOrderID:  copyOrderID(j.ExchangeCode, j.JobID),
 				Credentials:    creds,
 				Status:         execution.StatusQUEUED,
 			})
@@ -2182,4 +2227,11 @@ func (s *Service) SetLimits(ctx context.Context, org, user, role, client, id str
 	a.RiskLimits.RiskProtectionEnabled = true
 	a.CopyBuy, a.CopySell, a.CopyExit, a.AllowSpot, a.AllowDerivatives = l.Buy, l.Sell, l.Exit, l.Spot, l.Derivatives
 	return nil
+}
+
+func copyOrderID(exchange, id string) string {
+	if exchange == exchanges.DeltaIndia {
+		return strings.ReplaceAll(id, "-", "")
+	}
+	return "mc-" + id[:12]
 }

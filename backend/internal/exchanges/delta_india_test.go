@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -91,6 +92,12 @@ func TestDeltaIndiaProtocol(t *testing.T) {
 	defer srv.Close()
 	a := NewDeltaIndiaAdapter(time.Second * 2)
 	a.base = srv.URL
+	a.approvalFile = t.TempDir() + "/approvals"
+	defer func() {
+		if err := os.Remove(a.approvalFile); err != nil {
+			t.Error(err)
+		}
+	}()
 	c := Credentials{APIKey: "fixture", APISecret: "fixture-secret"}
 	ctx := context.Background()
 	if p, safe, err := a.ValidateCredentials(ctx, c); err != nil || p != "UNKNOWN" || safe {
@@ -98,7 +105,10 @@ func TestDeltaIndiaProtocol(t *testing.T) {
 	}
 	const s = "BTC/USD"
 	price := decimal.NewFromInt(90000)
-	_, err := a.PlaceOrder(ctx, c, OrderRequest{Symbol: s, MarketType: "FUTURES", Quantity: decimal.New(3, -3), Side: "SELL", ReduceOnly: true, OrderType: "LIMIT", Price: &price, ClientOrderID: "mc-123"})
+	if err := os.WriteFile(a.approvalFile, []byte(fmt.Sprintf("%s %d", DeltaFingerprint(c.APIKey), time.Now().Unix()+60)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	_, err := a.PlaceOrder(ctx, c, OrderRequest{DeltaProtection: &DeltaProtection{Price: price, ProductID: 27, Expires: time.Now().Add(time.Minute)}, Symbol: s, MarketType: "FUTURES", Quantity: decimal.New(3, -3), Side: "SELL", ReduceOnly: true, OrderType: "LIMIT", Price: &price, ClientOrderID: "mc-123"})
 	if !errors.Is(err, ErrTimeoutUnknown) {
 		t.Fatal(err)
 	}
@@ -110,7 +120,7 @@ func TestDeltaIndiaProtocol(t *testing.T) {
 		t.Fatal("mismatched order")
 	}
 	pos, err := a.GetPositions(ctx, c, s)
-	if err != nil || len(pos) != 1 || pos[0].Side != "SHORT" || pos[0].Quantity.String() != "0.002" {
+	if err != nil || len(pos) != 1 || pos[0].PositionID != "27" || pos[0].Side != "SHORT" || pos[0].Quantity.String() != "0.002" {
 		t.Fatal(pos, err)
 	}
 	orders, err := a.GetOpenOrders(ctx, c, s)

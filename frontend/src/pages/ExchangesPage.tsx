@@ -124,7 +124,7 @@ export const ExchangesPage: React.FC = () => {
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Supported Markets</span>
-                <span>{ex.code === 'shark' ? 'SPOT, FUTURES (Reduce-Only)' : ex.code === 'delta_india' ? 'Futures client · paper only' : 'Pending Verification'}</span>
+                <span>{ex.code === 'shark' ? 'SPOT, FUTURES (Reduce-Only)' : ex.code === 'delta_india' ? 'USD perpetual futures · client only' : 'Pending Verification'}</span>
               </div>
               {ex.is_enabled && (
                 <div className="pt-2 flex justify-end">

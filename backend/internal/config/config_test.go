@@ -25,3 +25,25 @@ func TestModeGuards(t *testing.T) {
 		})
 	}
 }
+
+func TestDeltaOptIn(t *testing.T) {
+	t.Setenv("TRADING_MODE", "LIVE")
+	t.Setenv("LIVE_TRADING_ENABLED", "true")
+	t.Setenv("DELTA_INDIA_LIVE_ENABLED", "false")
+	if c, err := Load(); err != nil || c.DeltaIndiaLiveEnabled {
+		t.Fatal("unexpected opt-in")
+	}
+	t.Setenv("DELTA_INDIA_LIVE_ENABLED", "true")
+	t.Setenv("DELTA_INDIA_APPROVAL_FILE", "")
+	if _, err := Load(); err == nil {
+		t.Fatal("missing approvals")
+	}
+	t.Setenv("DELTA_INDIA_APPROVAL_FILE", "/fixture")
+	if c, err := Load(); err != nil || !c.DeltaIndiaLiveEnabled {
+		t.Fatal(err)
+	}
+	t.Setenv("TRADING_MODE", "PAPER")
+	if c, err := Load(); err != nil || c.DeltaIndiaLiveEnabled {
+		t.Fatal("paper must stay isolated")
+	}
+}

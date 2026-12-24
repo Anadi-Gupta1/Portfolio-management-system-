@@ -53,15 +53,16 @@ type Ticker struct {
 }
 
 type OrderRequest struct {
-	ClientOrderID string
-	Symbol        string
-	MarketType    string // SPOT | FUTURES
-	Side          string // BUY | SELL
-	OrderType     string // MARKET | LIMIT
-	Quantity      decimal.Decimal
-	Price         *decimal.Decimal
-	ReduceOnly    bool
-	PositionID    string // Used by Shark Exchange when closing an existing position (placeType=POSITION)
+	DeltaProtection *DeltaProtection
+	ClientOrderID   string
+	Symbol          string
+	MarketType      string // SPOT | FUTURES
+	Side            string // BUY | SELL
+	OrderType       string // MARKET | LIMIT
+	Quantity        decimal.Decimal
+	Price           *decimal.Decimal
+	ReduceOnly      bool
+	PositionID      string // Used by Shark Exchange when closing an existing position (placeType=POSITION)
 }
 
 type OrderResponse struct {
