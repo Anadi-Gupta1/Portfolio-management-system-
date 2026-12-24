@@ -64,12 +64,14 @@ func main() {
 		registry.Register(exchanges.NewSharkAdapter(cfg.SharkBaseURL, cfg.SharkTimeout))
 		registry.Register(exchanges.NewBinanceAdapter(cfg.BinanceBaseURL, cfg.BinanceTimeout))
 		registry.Register(exchanges.NewBybitAdapter(cfg.BybitBaseURL, cfg.BybitTimeout))
+		registry.Register(exchanges.NewDeltaIndiaAdapter(8 * time.Second))
 		registry.Register(exchanges.NewOKXAdapter(cfg.OKXBaseURL, cfg.OKXTimeout))
 	} else {
 		// DEMO and PAPER modes strictly use isolated mock/paper adapters — never live credentials
 		registry.Register(exchanges.NewMockAdapter("shark", "Shark Exchange ("+string(cfg.TradingMode)+")"))
 		registry.Register(exchanges.NewMockAdapter("binance", "Binance ("+string(cfg.TradingMode)+")"))
 		registry.Register(exchanges.NewMockAdapter("bybit", "Bybit ("+string(cfg.TradingMode)+")"))
+		registry.Register(exchanges.NewMockAdapter(exchanges.DeltaIndia, "Delta Exchange India (simulated)"))
 		registry.Register(exchanges.NewMockAdapter("okx", "OKX ("+string(cfg.TradingMode)+")"))
 	}
 

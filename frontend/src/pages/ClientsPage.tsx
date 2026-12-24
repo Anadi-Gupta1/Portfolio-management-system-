@@ -36,7 +36,7 @@ export const ClientsPage: React.FC = () => {
     client_code: '',
     display_name: '',
     email: '',
-    exchange_code: 'shark' as 'shark' | 'binance' | 'bybit' | 'okx',
+    exchange_code: 'shark' as 'shark' | 'binance' | 'bybit' | 'okx' | 'delta_india',
     account_label: '',
     sizing_mode: 'MASTER_MULTIPLIER' as 'FIXED_QUANTITY' | 'MASTER_MULTIPLIER' | 'ALLOCATION_PERCENTAGE',
     master_multiplier: '1.0',
@@ -63,6 +63,21 @@ export const ClientsPage: React.FC = () => {
     } finally {
       await queryClient.invalidateQueries({ queryKey: ['accounts'] });
       setRefreshing('');
+    }
+  };
+  const deltaPaper = connectTarget?.exchange_code === 'delta_india' && user?.trading_mode === 'PAPER';
+  const testDelta = async () => {
+    if (!connectTarget) return;
+    setConnecting(true);
+    setConnectError(null);
+    try {
+      const wallet = await tradingApi.testDelta(connectTarget.id, creds.api_key, creds.api_secret);
+      addToast({ title: 'Delta India wallet read succeeded', description: wallet.available_usd + ' USD available. Key discarded. Trading remains unverified.', variant: 'success' });
+    } catch {
+      setConnectError('Wallet check failed. Check your Delta India key, permissions and IP allowlist.');
+    } finally {
+      setCreds({ api_key: '', api_secret: '', passphrase: '' });
+      setConnecting(false);
     }
   };
   const rotating =
@@ -167,7 +182,7 @@ export const ClientsPage: React.FC = () => {
         copy_master_buy: true,
         copy_master_sell: true,
         copy_master_exit: true,
-        allow_spot_trading: true,
+        allow_spot_trading: newClient.exchange_code !== 'delta_india',
         allow_derivatives_trading: newClient.exchange_code !== 'binance',
         sizing_mode: newClient.sizing_mode,
         fixed_quantity: '0',
@@ -188,9 +203,9 @@ export const ClientsPage: React.FC = () => {
           max_trades_per_day: 50,
           max_price_deviation_pct: '2.5',
           max_leverage: newClient.max_leverage,
-          allowed_symbols: ['BTC/USDT', 'ETH/USDT', 'SOL/USDT'],
+          allowed_symbols: newClient.exchange_code === 'delta_india' ? ['BTC/USD', 'ETH/USD', 'SOL/USD'] : ['BTC/USDT', 'ETH/USDT', 'SOL/USDT'],
           allowed_exchanges: [newClient.exchange_code],
-          allowed_market_types: ['SPOT', 'FUTURES'],
+          allowed_market_types: newClient.exchange_code === 'delta_india' ? ['FUTURES'] : ['SPOT', 'FUTURES'],
         },
       };
       setDemoAccounts((prev) => [created, ...prev]);
@@ -225,7 +240,8 @@ export const ClientsPage: React.FC = () => {
     e.preventDefault();
     if (!connectTarget) return;
     setConnectError(null);
-    if (!creds.api_key.trim() || !creds.api_secret.trim()) {
+    if (deltaPaper && (creds.api_key || creds.api_secret)) return;
+    if (!deltaPaper && (!creds.api_key.trim() || !creds.api_secret.trim())) {
       setConnectError('API Key and API Secret are required.');
       return;
     }
@@ -241,8 +257,8 @@ export const ClientsPage: React.FC = () => {
         connectTarget.id,
         {
           exchange_code: connectTarget.exchange_code,
-          api_key: creds.api_key,
-          api_secret: creds.api_secret,
+          api_key: deltaPaper ? 'delta-paper-' + connectTarget.id : creds.api_key,
+          api_secret: deltaPaper ? 'simulated-only' : creds.api_secret,
           passphrase: creds.passphrase || undefined,
         },
         rotating,
@@ -400,6 +416,7 @@ export const ClientsPage: React.FC = () => {
                         size="sm"
                         variant="secondary"
                         onClick={() => {
+                          setCreds({ api_key: '', api_secret: '', passphrase: '' });
                           setConnectError(null);
                           setConnectTarget(a);
                         }}
@@ -503,12 +520,13 @@ export const ClientsPage: React.FC = () => {
                     onChange={(e) =>
                       setNewClient({
                         ...newClient,
-                        exchange_code: e.target.value as 'shark' | 'binance' | 'bybit' | 'okx',
+                        exchange_code: e.target.value as 'shark' | 'binance' | 'bybit' | 'okx' | 'delta_india',
                       })
                     }
                     className="h-9 w-full rounded-lg border border-border bg-background px-3 text-xs"
                   >
                     <option value="shark">Shark Exchange (Supported)</option>
+                    <option value="delta_india">Delta Exchange India · Futures client (paper)</option>
                     <option value="binance" disabled>
                       Binance — Disabled (Must match Master SharkExchange)
                     </option>
@@ -556,7 +574,7 @@ export const ClientsPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium">Max Order Value (USDT)</label>
+                  <label className="mb-1 block font-medium">Max Order Value ({newClient.exchange_code === 'delta_india' ? 'USD' : 'USDT'})</label>
                   <Input
                     value={newClient.max_order_value_usdt}
                     onChange={(e) =>
@@ -565,7 +583,7 @@ export const ClientsPage: React.FC = () => {
                   />
                 </div>
                 <div>
-                  <label className="mb-1 block font-medium">Max Daily Loss (USDT)</label>
+                  <label className="mb-1 block font-medium">Max Daily Loss ({newClient.exchange_code === 'delta_india' ? 'USD' : 'USDT'})</label>
                   <Input
                     value={newClient.max_daily_loss_usdt}
                     onChange={(e) => setNewClient({ ...newClient, max_daily_loss_usdt: e.target.value })}
@@ -595,9 +613,11 @@ export const ClientsPage: React.FC = () => {
             <CardContent>
               <form onSubmit={handleConnectAPI} className="space-y-3 text-xs">
                 <p className="text-muted-foreground">
-                  Credentials are authenticated against {connectTarget.exchange_code.toUpperCase()}{' '}
+                   {connectTarget.exchange_code === 'delta_india' ? (
+                    <>BTC, ETH and SOL perpetual futures only. Live copying is disabled. Test wallet access reads Delta India without saving your keys. {deltaPaper && 'Paper setup uses simulated funds and ignores the key fields.'}</>
+                  ) : <>Credentials are authenticated against {connectTarget.exchange_code.toUpperCase()}{' '}
                   server-side before saving. Never enter an exchange login password. Withdrawals must be
-                  disabled.
+                  disabled.</>}
                 </p>
                 {connectError && (
                   <div
@@ -610,6 +630,7 @@ export const ClientsPage: React.FC = () => {
                 <div>
                   <label className="mb-1 block font-medium">API Key</label>
                   <Input
+                    aria-label="API Key"
                     value={creds.api_key}
                     onChange={(e) => setCreds({ ...creds, api_key: e.target.value })}
                   />
@@ -618,6 +639,7 @@ export const ClientsPage: React.FC = () => {
                   <label className="mb-1 block font-medium">API Secret</label>
                   <Input
                     type="password"
+                    aria-label="API Secret"
                     value={creds.api_secret}
                     onChange={(e) => setCreds({ ...creds, api_secret: e.target.value })}
                   />
@@ -643,8 +665,11 @@ export const ClientsPage: React.FC = () => {
                   >
                     Cancel
                   </Button>
-                  <Button type="submit" disabled={connecting}>
-                    {connecting ? 'Validating...' : 'Validate & Encrypt'}
+                   {connectTarget.exchange_code === 'delta_india' && !isDemoToken && (
+                    <Button type="button" disabled={connecting || !creds.api_key || !creds.api_secret} onClick={testDelta}>Test wallet access</Button>
+                  )}
+                  <Button type="submit" disabled={connecting || (deltaPaper && Boolean(creds.api_key || creds.api_secret))}>
+                    {connecting ? 'Validating...' : deltaPaper ? 'Set up paper client' : 'Validate & Encrypt'}
                   </Button>
                 </div>
               </form>

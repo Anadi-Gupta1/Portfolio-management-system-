@@ -36,6 +36,9 @@ func NewMockAdapter(code, name string) *MockAdapter {
 		code: code,
 		name: name,
 		prices: map[string]decimal.Decimal{
+			"BTC/USD":  decimal.NewFromFloat(94250.5),
+			"ETH/USD":  decimal.NewFromFloat(3380.25),
+			"SOL/USD":  decimal.NewFromFloat(188.4),
 			"BTC/USDT": decimal.NewFromFloat(94250.50),
 			"ETH/USDT": decimal.NewFromFloat(3380.25),
 			"SOL/USDT": decimal.NewFromFloat(188.40),
@@ -57,7 +60,7 @@ func (m *MockAdapter) Name() string { return m.name }
 
 func (m *MockAdapter) Capabilities() Capabilities {
 	return Capabilities{
-		SupportsSpot:           true,
+		SupportsSpot:           m.code != DeltaIndia,
 		SupportsFutures:        true,
 		SupportsMargin:         false,
 		SupportsMarketOrders:   true,
@@ -78,7 +81,7 @@ func (m *MockAdapter) ValidateCredentials(_ context.Context, creds Credentials) 
 
 func (m *MockAdapter) GetBalances(_ context.Context, _ Credentials) ([]Balance, error) {
 	return []Balance{
-		{Asset: "USDT", Available: decimal.NewFromFloat(25000.00), Locked: decimal.NewFromFloat(1200.00)},
+		{Asset: SettlementAsset(m.code), Available: decimal.NewFromFloat(25000.00), Locked: decimal.NewFromFloat(1200.00)},
 		{Asset: "BTC", Available: decimal.NewFromFloat(0.25), Locked: decimal.Zero},
 	}, nil
 }
@@ -127,7 +130,7 @@ func (m *MockAdapter) PlaceOrder(ctx context.Context, creds Credentials, req Ord
 			FilledQty:       req.Quantity,
 			AvgFillPrice:    px,
 			FeeAmount:       req.Quantity.Mul(px).Mul(decimal.NewFromFloat(0.0005)),
-			FeeAsset:        "USDT",
+			FeeAsset:        SettlementAsset(m.code),
 			ExchangeTime:    time.Now().UTC(),
 		}
 		return nil, ErrTimeoutUnknown
@@ -164,7 +167,7 @@ func (m *MockAdapter) PlaceOrder(ctx context.Context, creds Credentials, req Ord
 		FilledQty:       filledQty,
 		AvgFillPrice:    px,
 		FeeAmount:       fee,
-		FeeAsset:        "USDT",
+		FeeAsset:        SettlementAsset(m.code),
 		AckLatencyMs:    time.Since(start).Milliseconds(),
 		ExchangeTime:    time.Now().UTC(),
 	}

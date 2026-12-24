@@ -76,8 +76,11 @@ export const DashboardPage: React.FC = () => {
   const successCount = execList.filter((e) => e.status === 'FILLED' || e.status === 'PARTIALLY_FILLED').length;
   const failedCount = execList.filter((e) => e.status === 'REJECTED' || e.status === 'FAILED').length;
 
-  const totalRealized = visibleAccounts.reduce((acc, a) => acc.add(toDecimal(a.daily_realized_pnl)), toDecimal(0));
-  const totalUnrealized = (positions || []).reduce((acc, p) => acc.add(toDecimal(p.unrealized_pnl)), toDecimal(0));
+  const deltaAccounts = visibleAccounts.filter((a) => a.exchange_code === 'delta_india');
+  const realizedUSD = deltaAccounts.reduce((acc, a) => acc.add(toDecimal(a.daily_realized_pnl)), toDecimal(0));
+  const unrealizedUSD = (positions || []).filter((p) => p.exchange_code === 'delta_india').reduce((acc, p) => acc.add(toDecimal(p.unrealized_pnl)), toDecimal(0));
+  const totalRealized = visibleAccounts.filter((a) => a.exchange_code !== 'delta_india').reduce((acc, a) => acc.add(toDecimal(a.daily_realized_pnl)), toDecimal(0));
+  const totalUnrealized = (positions || []).filter((p) => p.exchange_code !== 'delta_india').reduce((acc, p) => acc.add(toDecimal(p.unrealized_pnl)), toDecimal(0));
   const avgLatency =
     execList.length > 0 ? Math.round(execList.reduce((acc, e) => acc + e.worker_latency_ms, 0) / execList.length) : 0;
 
@@ -107,7 +110,8 @@ export const DashboardPage: React.FC = () => {
           <KpiCard title="Connected Accounts" value={`${connectedCount} / ${visibleAccounts.length}`} sub={`${activeTradingCount} auto-enabled`} icon={<Users className="h-4 w-4 text-primary" />} />
           <KpiCard title="Disconnected" value={String(disconnectedCount)} sub="Requires API re-sync" icon={<WifiOff className="h-4 w-4 text-amber-500" />} />
           <KpiCard title="Executions Today" value={String(execList.length)} sub={`${successCount} filled · ${failedCount} failed`} icon={<Activity className="h-4 w-4 text-primary" />} />
-          <KpiCard title="Realized / Unrealized" value={formatUSDT(totalRealized)} sub={`Unrealized: ${formatUSDT(totalUnrealized)}`} icon={<TrendingUp className="h-4 w-4 text-emerald-500" />} />
+          <KpiCard title="Realized / Unrealized (USDT)" value={formatUSDT(totalRealized)} sub={`Unrealized: ${formatUSDT(totalUnrealized)}`} icon={<TrendingUp className="h-4 w-4 text-emerald-500" />} />
+          {deltaAccounts.length > 0 && <KpiCard title="Delta India (USD)" value={formatUSDT(realizedUSD)} sub={`Unrealized: ${formatUSDT(unrealizedUSD)}`} icon={<TrendingUp className="h-4 w-4 text-emerald-500" />} />}
           <KpiCard title="Avg Worker Latency" value={`${avgLatency} ms`} sub="Measured monotonic" icon={<Gauge className="h-4 w-4 text-primary" />} />
         </div>
       )}
@@ -116,7 +120,7 @@ export const DashboardPage: React.FC = () => {
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
           <CardHeader>
-            <CardTitle>Daily Consolidated P&L (USDT)</CardTitle>
+            <CardTitle>Daily Consolidated P&L (USDT) · Sample</CardTitle>
           </CardHeader>
           <CardContent className="h-64">
             <ResponsiveContainer width="100%" height="100%">
@@ -133,7 +137,7 @@ export const DashboardPage: React.FC = () => {
 
         <Card>
           <CardHeader>
-            <CardTitle>Coin-Wise Performance</CardTitle>
+            <CardTitle>Coin-Wise Performance · Sample</CardTitle>
           </CardHeader>
           <CardContent className="h-64">
             <ResponsiveContainer width="100%" height="100%">

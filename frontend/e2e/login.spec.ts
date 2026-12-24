@@ -39,6 +39,8 @@ for (const role of ['master_trader', 'client']) {
     });
     await page.route('**/api/v1/**', async (route) => {
       const path = new URL(route.request().url()).pathname;
+      if (path.endsWith('/accounts/account-1/test-delta'))
+        return route.fulfill({ json: { success: true, data: { available_usd: '25' } } });
       if (path.endsWith('/accounts'))
         return route.fulfill({
           json: {
@@ -48,7 +50,7 @@ for (const role of ['master_trader', 'client']) {
                 id: 'account-1',
                 client_name: 'Test Client',
                 client_id: 'client-1',
-                exchange_code: 'shark',
+                exchange_code: role === 'client' ? 'delta_india' : 'shark',
                 connection_status: 'CONNECTED',
                 account_label: 'fixture',
                 api_key_masked: 'masked',
@@ -116,6 +118,23 @@ for (const role of ['master_trader', 'client']) {
     expect(verified).toBe(true);
     if (role === 'client') await expect(page.locator('a[href="/copy-monitor"]')).toHaveCount(0);
     else await expect(page.locator('a[href="/copy-monitor"]:visible')).toHaveCount(1);
+    if (role === 'client') {
+      await page.setViewportSize({ width: 1280, height: 850 });
+      await page.locator('a[href="/clients"]:visible').first().click();
+      await page.getByRole('button', { name: 'Rotate key' }).click();
+      await page.getByLabel('API Key', { exact: true }).fill('fixture-key');
+      await page.getByLabel('API Secret', { exact: true }).fill('fixture-secret');
+      const setup = page.getByRole('button', { name: 'Set up paper client' });
+      await expect(setup).toBeDisabled();
+      const check = page.waitForRequest('**/accounts/account-1/test-delta');
+      await page.getByRole('button', { name: 'Test wallet access' }).click();
+      expect((await check).postDataJSON().exchange_code).toBe('delta_india');
+      await expect(page.getByLabel('API Secret', { exact: true })).toHaveValue('');
+      await expect(setup).toBeEnabled();
+      const rotation = page.waitForRequest('**/accounts/account-1/rotate-credentials');
+      await setup.click();
+      expect((await rotation).postDataJSON().api_secret).toBe('simulated-only');
+    }
     if (role === 'master_trader') {
       await page.locator('a[href="/clients"]:visible').first().click();
       await expect(page.getByRole('button', { name: 'Rotate key' })).toHaveCount(0);

@@ -43,7 +43,7 @@ const DEFAULT_MASTER_STATE: MasterConnectionState = {
 };
 
 export const MasterCopyMonitorPage: React.FC = () => {
-  const { accessToken, addToast } = useAppStore();
+  const { user, accessToken, addToast } = useAppStore();
   const isDemoToken = accessToken?.startsWith('demo-local-token-');
   const queryClient = useQueryClient();
 
@@ -78,11 +78,11 @@ export const MasterCopyMonitorPage: React.FC = () => {
     refetchInterval: isDemoToken ? false : 3000,
   });
 
-  const sharkAccounts = accounts.filter((a) => a.exchange_code === 'shark');
-  const eligibleClients = sharkAccounts.filter((a) => a.connection_status === 'CONNECTED' && a.automated_trading_enabled);
-  const ineligibleClients = accounts.filter(
-    (a) => a.exchange_code !== 'shark' || a.connection_status !== 'CONNECTED' || !a.automated_trading_enabled,
+  const eligibleClients = accounts.filter((a) =>
+    (a.exchange_code === 'shark' || (a.exchange_code === 'delta_india' && user?.trading_mode === 'PAPER')) &&
+    a.connection_status === 'CONNECTED' && a.automated_trading_enabled,
   );
+  const ineligibleClients = accounts.filter((a) => !eligibleClients.includes(a));
 
   const handleConnectMaster = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -176,7 +176,7 @@ export const MasterCopyMonitorPage: React.FC = () => {
         <div>
           <h1 className="text-xl font-bold tracking-tight">Master Copy-Trading Monitor</h1><MonitorClock />
           <p className="text-xs text-muted-foreground">
-            Trade directly on SharkExchange. ApexSync listens to your Master API and automatically replicates trades to eligible SharkExchange client accounts.
+            Trade directly on SharkExchange. ApexSync listens to your Master API and automatically replicates trades to eligible clients. Delta India supports paper futures only.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -225,7 +225,7 @@ export const MasterCopyMonitorPage: React.FC = () => {
             </div>
           </div>
           <div className="rounded-lg border border-border p-3 space-y-1">
-            <span className="text-muted-foreground">Client Eligibility (SharkExchange)</span>
+            <span className="text-muted-foreground">Client Eligibility</span>
             <p className="font-semibold text-emerald-500">{eligibleClients.length} Eligible</p>
             <p className="text-[11px] text-muted-foreground">{ineligibleClients.length} Ineligible / Disconnected / Other Exchange</p>
           </div>

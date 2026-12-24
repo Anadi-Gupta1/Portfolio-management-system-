@@ -3,13 +3,40 @@ package api
 import (
 	"github.com/gin-gonic/gin"
 	"github.com/trading-platform/backend/internal/config"
+	"github.com/trading-platform/backend/internal/exchanges"
 	"github.com/trading-platform/backend/internal/middleware"
 	"github.com/trading-platform/backend/internal/response"
 	"github.com/trading-platform/backend/internal/trading"
 	"net/http"
+	"time"
 )
 
 func registerAccountConnections(protected *gin.RouterGroup, cfg *config.Config, tradingSvc *trading.Service) {
+	protected.POST("/accounts/:id/test-delta", middleware.RequireRole("client"), func(c *gin.Context) {
+		if cfg.TradingMode == config.ModeDemo || c.GetString(middleware.ContextClientIDKey) == "" {
+			response.Error(c, 403, "OWNER_REQUIRED", "Sign in as the account owner")
+			return
+		}
+		for _, a := range tradingSvc.ListAccounts(c.GetString(middleware.ContextOrgIDKey), "client", c.GetString(middleware.ContextClientIDKey)) {
+			if a.ID != c.Param("id") || a.ExchangeCode != exchanges.DeltaIndia {
+				continue
+			}
+			var req trading.ConnectAPIRequest
+			if c.ShouldBindJSON(&req) != nil || req.ExchangeCode != a.ExchangeCode {
+				response.Error(c, 400, "INVALID_KEY", "Delta India key and secret required")
+				return
+			}
+			rows, err := exchanges.NewDeltaIndiaAdapter(8*time.Second).GetBalances(c.Request.Context(), exchanges.Credentials{APIKey: req.APIKey, APISecret: req.APISecret})
+			if err != nil {
+				response.Error(c, 400, "READ_FAILED", "Could not verify Delta India USD wallet access")
+				return
+			}
+			c.Header("Cache-Control", "no-store")
+			response.OK(c, "Wallet read succeeded", gin.H{"available_usd": rows[0].Available.String(), "permission_status": "UNVERIFIED"})
+			return
+		}
+		response.Error(c, 403, "OWNER_REQUIRED", "Delta India account owner required")
+	})
 	connect := func(rotate bool) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			if !middleware.LocalDemo(cfg) {

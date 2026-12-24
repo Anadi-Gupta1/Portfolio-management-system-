@@ -815,7 +815,7 @@ type AddClientRequest struct {
 	DisplayName      string          `json:"display_name" binding:"required"`
 	Email            string          `json:"email" binding:"required,email"`
 	PhoneE164        string          `json:"phone_e164"`
-	ExchangeCode     string          `json:"exchange_code" binding:"required,oneof=shark binance bybit okx"`
+	ExchangeCode     string          `json:"exchange_code" binding:"required,oneof=shark binance bybit okx delta_india"`
 	AccountLabel     string          `json:"account_label" binding:"required"`
 	SizingMode       SizingMode      `json:"sizing_mode"`
 	FixedQuantity    decimal.Decimal `json:"fixed_quantity"`
@@ -898,7 +898,7 @@ func (s *Service) CreateClient(ctx context.Context, orgID, actorUserID, actorRol
 		CopyBuy:            true,
 		CopySell:           true,
 		CopyExit:           true,
-		AllowSpot:          true,
+		AllowSpot:          req.ExchangeCode != exchanges.DeltaIndia,
 		AllowDerivatives:   req.ExchangeCode != "binance",
 		SizingMode:         sizing,
 		FixedQuantity:      req.FixedQuantity,
@@ -924,6 +924,10 @@ func (s *Service) CreateClient(ctx context.Context, orgID, actorUserID, actorRol
 		LastSyncAt: time.Now().UTC(),
 	}
 
+	if req.ExchangeCode == exchanges.DeltaIndia {
+		acct.RiskLimits.AllowedSymbols = []string{"BTC/USD", "ETH/USD", "SOL/USD"}
+		acct.RiskLimits.AllowedMarketTypes = []string{"FUTURES"}
+	}
 	s.mu.Lock()
 	s.accounts[accountID] = acct
 	s.mu.Unlock()
@@ -983,16 +987,16 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 	if err != nil {
 		return nil, fmt.Errorf("credential authenticated but balance retrieval failed: %w", err)
 	}
-	usdtAvail := decimal.Zero
+	settlementBalance := decimal.Zero
 	foundBalance := false
 	for _, b := range balances {
-		if b.Asset == "USDT" {
+		if b.Asset == exchanges.SettlementAsset(acct.ExchangeCode) {
 			foundBalance = true
 			if b.Unavailable || b.Available.IsNegative() {
 				permStatus = "UNVERIFIED"
 				withdrawalDisabled = false
 			}
-			usdtAvail = b.Available
+			settlementBalance = b.Available
 			break
 		}
 	}
@@ -1009,7 +1013,7 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 				APISecret:  req.APISecret,
 				Passphrase: req.Passphrase,
 			},
-			permStatus, withdrawalDisabled, usdtAvail, req.Rotate,
+			permStatus, withdrawalDisabled, settlementBalance, req.Rotate,
 		)
 		if err != nil {
 			return nil, fmt.Errorf("failed to persist encrypted credentials: %w", err)
@@ -1035,7 +1039,7 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 		acct.AutomatedTrading = false
 	}
 	acct.BalanceAvailable = permStatus == "READ_TRADE" && withdrawalDisabled
-	acct.AvailableBalance = usdtAvail
+	acct.AvailableBalance = settlementBalance
 	acct.LastSyncAt = time.Now().UTC()
 	snapshot := *acct
 	s.mu.Unlock()
@@ -1218,7 +1222,7 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 			return creds, nil
 		},
 		BeforeSubmit: func(ctx context.Context) error {
-			if s.registry.IsPaused(j.ExchangeCode) || s.IsOrgEmergencyStop(j.OrganizationID) || (s.cfg.TradingMode == config.ModeLive && !s.cfg.LiveTradingEnabled) {
+			if (j.ExchangeCode == exchanges.DeltaIndia && s.cfg.TradingMode == config.ModeLive) || s.registry.IsPaused(j.ExchangeCode) || s.IsOrgEmergencyStop(j.OrganizationID) || (s.cfg.TradingMode == config.ModeLive && !s.cfg.LiveTradingEnabled) {
 				return fmt.Errorf("stopped")
 			}
 			if s.cfg.TradingMode == config.ModeLive {
@@ -1353,7 +1357,7 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 		s.mu.RLock()
 		acct := s.accounts[tgt.AccountID]
 		s.mu.RUnlock()
-		if acct == nil {
+		if acct == nil || acct.OrganizationID != orgID || acct.ExchangeCode != tgt.ExchangeCode {
 			allCancelled = false
 			errMsg := fmt.Sprintf("client account %s missing during cancellation", tgt.AccountID)
 			if firstErr == nil {
@@ -1374,7 +1378,10 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 
 		var creds exchanges.Credentials
 		if s.repo != nil && s.repo.IsAvailable() {
-			dec, _, credErr := s.repo.LoadDecryptedCredentials(ctx, orgID, masterUserID, "master_trader", acct.ID)
+			dec, code, credErr := s.repo.LoadDecryptedCredentials(ctx, orgID, masterUserID, "master_trader", acct.ID)
+			if credErr == nil && code != acct.ExchangeCode {
+				credErr = fmt.Errorf("credential exchange mismatch")
+			}
 			if credErr != nil {
 				allCancelled = false
 				if firstErr == nil {
@@ -1555,14 +1562,26 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 	}
 
 	for _, acct := range accts {
-		if acct.ExchangeCode != "shark" {
+		target := req
+		switch acct.ExchangeCode {
+		case "shark":
+		case exchanges.DeltaIndia:
+			// A simulated price parity assumption must never reach live dispatch.
+			symbol, ok := exchanges.DeltaTarget(target.Symbol, req.MarketType)
+			if !ok || s.cfg.TradingMode == config.ModeLive {
+				s.recordAudit(orgID, userID, role, "RISK_BLOCKED", "client_account", acct.ID, "Delta India requires a supported paper futures contract")
+				cmdResp.IneligibleCount++
+				continue
+			}
+			target.Symbol = symbol
+		default:
 			cmdResp.IneligibleCount++
 			continue
 		}
-		qty := s.computeAccountQty(acct, req, refPrice)
+		qty := s.computeAccountQty(acct, target, refPrice)
 		if req.ReduceOnly {
 			s.mu.RLock()
-			pos := s.positions[acct.ID+":"+req.MarketType+":"+req.Symbol+":default"]
+			pos := s.positions[acct.ID+":"+req.MarketType+":"+target.Symbol+":default"]
 			if pos == nil || pos.Status != "OPEN" || (req.Side == "BUY") != (pos.Side == "SHORT") {
 				qty = decimal.Zero
 			} else {
@@ -1570,17 +1589,24 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 			}
 			s.mu.RUnlock()
 		}
+		if acct.ExchangeCode == exchanges.DeltaIndia {
+			if _, err := exchanges.DeltaContracts(target.Symbol, target.OrderType, qty, target.LimitPrice); err != nil {
+				s.recordAudit(orgID, userID, role, "RISK_BLOCKED", "client_account", acct.ID, "Invalid Delta contract size or price tick")
+				cmdResp.IneligibleCount++
+				continue
+			}
+		}
 		res := risk.Validate(
 			risk.GlobalContext{
 				GlobalEmergencyStop: s.IsOrgEmergencyStop(orgID),
-				ExchangePaused:      s.registry.IsPaused("shark"),
+				ExchangePaused:      s.registry.IsPaused(acct.ExchangeCode),
 				ExchangeHealthy:     true,
 			},
 			s.toRiskAccountState(acct),
 			acct.RiskLimits,
 			risk.OrderCheckInput{
-				ExchangeCode:   "shark",
-				Symbol:         req.Symbol,
+				ExchangeCode:   acct.ExchangeCode,
+				Symbol:         target.Symbol,
 				MarketType:     req.MarketType,
 				Side:           req.Side,
 				OrderType:      req.OrderType,
@@ -1615,8 +1641,8 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 			MasterTradeID:     masterID,
 			AccountID:         acct.ID,
 			ClientName:        acct.ClientName,
-			ExchangeCode:      "shark",
-			Symbol:            req.Symbol,
+			ExchangeCode:      acct.ExchangeCode,
+			Symbol:            target.Symbol,
 			Side:              orderSide,
 			RequestedQuantity: qty,
 			Status:            execution.StatusQUEUED,
@@ -1631,6 +1657,8 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 		persistJobs := make([]repository.PersistedJobSpec, 0, len(cmdResp.Jobs))
 		for _, j := range cmdResp.Jobs {
 			persistJobs = append(persistJobs, repository.PersistedJobSpec{
+				ExchangeCode:  j.ExchangeCode,
+				Symbol:        j.Symbol,
 				JobID:         j.JobID,
 				AccountID:     j.AccountID,
 				ClientOrderID: "mc-" + j.JobID[:12],
@@ -1677,8 +1705,8 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 				ClientID:       acct.ClientID,
 				ClientName:     acct.ClientName,
 				AccountID:      acct.ID,
-				ExchangeCode:   "shark",
-				Symbol:         req.Symbol,
+				ExchangeCode:   j.ExchangeCode,
+				Symbol:         j.Symbol,
 				MarketType:     req.MarketType,
 				Side:           j.Side,
 				OrderType:      req.OrderType,
@@ -1793,7 +1821,7 @@ func (s *Service) handleJobResult(res execution.JobResult) {
 	if delta.IsPositive() && res.AvgFillPrice.IsPositive() {
 		px := res.FilledQuantity.Mul(res.AvgFillPrice).Sub(oldValue).Div(delta)
 		fee := res.FeeAmount.Sub(oldFee)
-		if res.FeeAsset != "USDT" {
+		if res.FeeAsset != exchanges.SettlementAsset(acct.ExchangeCode) {
 			fee = decimal.Zero
 		}
 		if res.Status == execution.StatusFILLED || res.Status == execution.StatusPARTIALLY_FILLED || res.Status == execution.StatusCANCELLED {

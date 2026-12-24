@@ -93,6 +93,7 @@ func TestSessionRoutes(t *testing.T) {
 	}
 	request(t, r, "GET", "/latency/percentiles?metric=api_submission_ms&action=exit", token, "", 200)
 	request(t, r, "GET", "/reports/confirmations", token, "", 503)
+	request(t, r, "POST", "/accounts/acct-01/test-delta", token, "{}", 403)
 	request(t, r, "POST", "/accounts/acct-01/sync", token, "{}", 409)
 	request(t, r, "POST", "/accounts/acct-01/rotate-credentials", token, "{}", 400)
 	for _, mode := range []config.TradingMode{config.ModePaper, config.ModeLive} {
