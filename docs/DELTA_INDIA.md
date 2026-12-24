@@ -36,7 +36,7 @@ The worker compares both sides of the Delta book to the numeric Shark reference 
 
 ## Key approval and deployment
 
-Keep the new flag off until qualification. Use a separate deployment and database for production. Never repurpose a PAPER database containing simulated credentials or queued jobs.
+The [live API profile](../config/delta-live.env) enables live execution for Shark and Delta India. Load it only after qualification. The default development environment stays in DEMO. Use a separate deployment and database for production. Never repurpose a PAPER database containing simulated credentials or queued jobs.
 
 1. Review the client's Delta India key in the exchange console with the owner. Confirm the correct account, Read Data and Trading permissions, disabled withdrawals and the backend's allowlisted IP. Keep the API secret exclusively in the owner connection flow. See [Delta's permissions guide](https://www.delta.exchange/support/solutions?articleId=80001217990&categoryId=80000464981&folderId=80000731576).
 2. The signed wallet request verifies read access. The operator separately attests to trading and withdrawal restrictions. ApexSync does not automatically inspect those permissions. A read-only key approved by mistake could appear eligible and then fail at submission. Record the review externally and revoke approval immediately when scope changes.
@@ -46,7 +46,7 @@ Keep the new flag off until qualification. Use a separate deployment and databas
 python3 -c 'import getpass,hashlib,time; k=getpass.getpass("Delta API key (hidden) "); assert k; print(hashlib.sha256(k.encode()).hexdigest(),int(time.time())+3600)'
 ```
 
-4. The server requires TRADING_MODE=LIVE, LIVE_TRADING_ENABLED=true and DELTA_INDIA_LIVE_ENABLED=true. The organization must separately allow live execution. Keep global and account stops in place during setup. The exchange listing reflects configuration, not the permission status of an individual client.
+4. Load config/delta-live.env into the backend process environment after the deployment settings. For a shell launched from the repository root, run `set -a && . ./config/delta-live.env && set +a` before starting the API. The profile sets TRADING_MODE=LIVE, LIVE_TRADING_ENABLED=true and DELTA_INDIA_LIVE_ENABLED=true. The organization must separately allow live execution. Keep global and account stops in place during setup. The exchange listing reflects configuration, not the permission status of an individual client.
 5. Have the client owner connect the matching key via Client Accounts. Check that the signed wallet sync succeeds. Refresh after approval or key rotation. Verify limits, position state, the master connection and copy consent. Production submissions require both current key approval and existing application authorization. No new database migration is needed after 016.
 6. To stop new copies, use the existing pause or emergency stop. Inspect outstanding orders and positions directly. Removing a fingerprint or allowing it to expire also blocks cancellation and reduce-only submissions. Approval removal cannot close exposure. Reconcile before resuming.
 
