@@ -91,7 +91,7 @@ func (r *PostgresRepository) LatestBooks(ctx context.Context, org, owner, mode s
 	err := r.db.WithTenantTx(ctx, owner, org, "master_trader", func(tx pgx.Tx) error {
 		rows, err := tx.Query(ctx, `SELECT DISTINCT ON (f.client_account_id,j.market_type,j.symbol) f.client_account_id,j.market_type,j.symbol,
  f.signed_position::text,f.average_entry::text,f.price::text,(sum(f.realized) OVER book)::text,
- (sum(CASE WHEN f.fee_asset='USDT' THEN f.fee ELSE 0 END) OVER book)::text,f.observed_at
+ (sum(CASE WHEN f.fee_asset=split_part(j.symbol,'/',2) THEN f.fee ELSE 0 END) OVER book)::text,f.observed_at
  FROM execution_confirmations f JOIN execution_jobs j ON j.id=f.job_id WHERE f.organization_id=$1 AND j.trading_mode=$2
  WINDOW book AS (PARTITION BY f.client_account_id,j.market_type,j.symbol)
  ORDER BY f.client_account_id,j.market_type,j.symbol,f.sequence_id DESC`, org, mode)

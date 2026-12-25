@@ -188,7 +188,7 @@ export const AppShell: React.FC = () => {
               {user?.trading_mode || 'DEMO'} MODE
             </Badge>
             <span className="hidden text-xs text-muted-foreground sm:inline">
-              Role: <strong className="text-foreground">{role}</strong>
+              Role: <strong className="text-foreground">{role === 'master_trader' ? 'Master Admin (Full Access)' : role === 'platform_admin' ? 'Restricted Admin' : 'Client'}</strong>
             </span>
           </div>
 

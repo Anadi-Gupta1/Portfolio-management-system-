@@ -20,7 +20,9 @@ export const ProfitLossPage: React.FC = () => {
     user?.role === 'client' && user.client_id
       ? accounts.filter((a) => a.client_id === user.client_id)
       : accounts;
-  const totalRealized = scoped.reduce(
+  const delta = scoped.filter((a) => a.exchange_code === 'delta_india');
+  const totalUSD = delta.reduce((sum, a) => sum.add(toDecimal(a.daily_realized_pnl)), toDecimal(0));
+  const totalRealized = scoped.filter((a) => a.exchange_code !== 'delta_india').reduce(
     (acc, a) => acc.add(toDecimal(a.daily_realized_pnl)),
     toDecimal(0),
   );
@@ -43,7 +45,8 @@ export const ProfitLossPage: React.FC = () => {
           <CardContent className="p-4">
             <p className="text-xs text-muted-foreground">Total Realized P&L</p>
             <p className="mt-1 text-xl font-bold tabular-nums text-emerald-500">
-              {formatUSDT(totalRealized)}
+              {formatUSDT(totalRealized)} USDT
+              {delta.length > 0 && <span className="block">{formatUSDT(totalUSD)} USD</span>}
             </p>
           </CardContent>
         </Card>

@@ -1,108 +1,262 @@
-# ApexSync — Test Execution Report & Test Case Explanation
+# ApexSync test execution report
 
-**Branch Tested:** `abhigyan6/apexsync-integration` (`8111f3a`)  
-**Date:** 23 December 2026  
-**Environment:** WSL2 Ubuntu (`go1.23.6` / `go1.25.0`, `PostgreSQL 18.7`), Windows (`Node v26.13.1`, `Playwright Chromium 161.0.8219.4`)  
-**Live Trading Flag:** `LIVE_TRADING_ENABLED=false`
+**Result — passed locally on 23 December 2026.** The application under test was integration commit `8111f3a`. The test branch is `abhigyan6/apexsync-test-coverage`. Changes are limited to tests, runners and documentation.
 
----
+| Suite | Passed | Failed |
+| --- | ---: | ---: |
+| Go tests including named subcases | 166 | 0 |
+| Separate PostgreSQL workflows | 2 | 0 |
+| Vitest | 15 | 0 |
+| Playwright Chromium | 5 | 0 |
+| **Total** | **188** | **0** |
 
-## 1. Executive Summary
+The Go count uses 51 passing top-level tests, replacing 10 parent tests with their 125 named subtests. Loops inside tests count once. The two guarded database tests skipped the ordinary Go run and passed separately against freshly migrated databases. The totals include existing and new tests. Repeated runs are counted once.
 
-All automated backend, PostgreSQL database, load/virtual-environment, frontend, and browser E2E test suites passed with **0 failures** and **0 data races**.
+Go formatting, vet, race detection, command builds, TypeScript, ESLint and the Vite production build passed. Go statement coverage was **37.0%** for the standard instrumented run, excluding separate database workflows. Browser runs used local Auth and API fixtures. The build warned about the 878.51 kB JavaScript bundle. The local readiness check reported DEMO_IN_MEMORY and live trading disabled.
 
-| Suite | Command / Target | Status | Timing / Coverage |
-|---|---|---|---|
-| **Go Static Analysis & Builds** | `go vet ./...` + `go build ./cmd/api ./cmd/worker` | **PASSED** | `VET_AND_BUILD_OK` |
-| **Go Race & Coverage Suite** | `go test -race -cover -count=1 ./...` | **PASSED** | All 10 tested packages green, 0 races |
-| **PostgreSQL Migrations (`001`–`015`)** | `001`–`008` → `compat/before_009.sql` → `009`–`015` on clean DBs | **PASSED** | `BOTH_TEST_DBS_READY` (`apex_integ_test`, `apex_integ_flow`) |
-| **PostgreSQL Durable Recovery** | `TestDurableRecovery` (`./internal/repository/...`) | **PASSED** | `0.34 s` (`1.412 s` pkg) |
-| **PostgreSQL End-to-End Copy Workflow** | `TestExchangeWorkflow` (`./internal/trading/...`) | **PASSED** | `0.47 s` (`1.546 s` pkg) |
-| **Master Network Virtual Env** | `TestVirtualEnvironment_MasterNetworkConditions` | **PASSED** | `1.77 s` (`2.836 s` pkg) |
-| **Parallel Load Test (1–500 Clients)** | `TestParallelBatches` (`./internal/execution/...`) | **PASSED** | `0.86 s` (`1.888 s` pkg) |
-| **Frontend Lint** | `tsc --noEmit && eslint src` | **PASSED** | 0 errors |
-| **Frontend Unit Tests** | `vitest run` | **PASSED** | `2` files, `6/6` tests |
-| **Frontend Production Build** | `tsc -b && vite build` | **PASSED** | Built `dist/` in `9.46 s` |
-| **Playwright Chromium E2E** | `npx playwright test` (`e2e/login.spec.ts`) | **PASSED** | `2/2` specs in `36.8 s` |
+## Reproduce
 
----
+Run `./scripts/test-all.sh` from the repository root with Go and its race toolchain, Node, frontend dependencies, Playwright Chromium, PostgreSQL server and client tools on PATH. Install frontend dependencies with `npm ci` and Chromium with `npx playwright install chromium` from frontend. Run as a non-root user. The database runner creates a temporary Unix-socket-only PostgreSQL cluster, applies the pre-009 compatibility step and migrations through 015 to two independent databases, checks for explicit PASS results and cleans up its cluster. It can also run separately with `./scripts/test-postgres.sh`.
 
-## 2. Master-to-Client Order Locking & Latency Analysis
+## Database workflows executed
 
-### Does a Master Trader's order lock & execute in client accounts?
-**Yes.** Verified end-to-end against real PostgreSQL 18 (`TestExchangeWorkflow`):
-- When the Master Trader placed a `BUY 0.01 BTC/USDT` order (`entry`), **both consenting clients** (`2/3`; the 3rd non-consenting client was blocked) had `execution_jobs` persisted in PostgreSQL, atomically locked by workers (`FOR UPDATE SKIP LOCKED`), and filled (`2/2` open positions created and preserved across service restart).
-- When the Master Trader placed a `SELL reduceOnly` order (`exit`), **both client positions closed** (`0` remaining exposure, `4` `execution_attempts` recorded, `0` duplicates on event replay).
+- **TestDurableRecovery** passed. Covered AAL2 membership, wrong organization, rotation without an active key, operator replacement denial, stale revision rejection, consent, risk tightening, event deduplication, expired claims, reconciliation, restored exposure, report filters, mode isolation and daily delivery deduplication.
+- **TestExchangeWorkflow** passed. Covered typed Shark event parsing, owner-only refresh, key revision replacement, two consenting clients out of three, duplicate replay, lost acknowledgement, position reconstruction, managed exit and four recorded attempts. The PAPER adapter handled orders.
 
-### Observed Latency (`ms` and `s`)
+## Frontend cases executed
 
-1. **Real PostgreSQL End-to-End (`TestExchangeWorkflow`):**
-   - Full cycle (Master `entry` + restart + position restore + `exit` + audit verification across 2 consenting clients): **`470 ms` (`0.47 s`)**.
+The following 15 Vitest cases passed.
 
-2. **Virtual Environment — Master Network Conditions (`TestVirtualEnvironment_MasterNetworkConditions`, 20 uniform server-dispatched clients):**
+1. Protected route redirects to login.
+2. Theme toggles and persists locally.
+3. Demo master reaches the copy monitor without a manual trade ticket.
+4. Decimal calculations preserve financial precision.
+5. Nearest ranks cover P1–P100, P99.9 and missing samples.
+6. Dispatch spread excludes unrelated events and missing timestamps.
+7. HTTP 401 clears the matching expired session.
+8. HTTP 403 preserves the session and error metadata.
+9. HTTP 409 preserves the session and error metadata.
+10. HTTP 429 preserves the session without retrying.
+11. HTTP 503 preserves the session and error metadata.
+12. A late 401 cannot clear a refreshed session.
+13. Rotation sends credentials in the POST body with the correct tenant.
+14. Initial connection uses the correct separate endpoint.
+15. Request timeout aborts without replay.
 
-| Scenario | Master Detection | Dispatch Spread | Total End-to-End (20 Clients Filled) | Duplicates |
-|---|---:|---:|---:|---:|
-| **Healthy Master Stream (`30 ms`)** | `36.1 ms` (`0.0361 s`) | `9.39 ms` (`0.0094 s`) | **`105.13 ms` (`0.1051 s`)** | `0` |
-| **Degraded Master (`350 ms` ping + WS Drop → REST Fallback)** | `1,496.5 ms` (`1.4965 s`) | `6.28 ms` (`0.0063 s`) | **`1,562.63 ms` (`1.5626 s`)** | `0` |
+The following five Chromium cases passed.
 
-3. **High-Scale Parallel Load (`TestParallelBatches`, 1 to 500 concurrent clients):**
+1. Private route redirect and rejected password.
+2. Recovery request with local sign-in redirect.
+3. First enrollment QR display and rejected TOTP without session activation.
+4. Master sign-in, MFA, refresh, rotation visibility, latency filter, weekly report, CSV contents and invalid date handling.
+5. Mobile client sign-in, MFA, restricted navigation and token storage check.
 
-| Clients | Dispatch Spread (`ms`) | P50 (`ms`) | P99 (`ms`) | Total Batch Time (`ms` / `s`) |
-|---:|---:|---:|---:|---:|
-| **1** | `0.000 ms` | `13 ms` | `34 ms` | `7 ms` (`0.007 s`) |
-| **5** | `0.491 ms` | `13 ms` | `34 ms` | `16 ms` (`0.016 s`) |
-| **10** | `0.313 ms` | `13 ms` | `34 ms` | `27 ms` (`0.027 s`) |
-| **25** | `13.292 ms` | `25 ms` | `34 ms` | `56 ms` (`0.056 s`) |
-| **50** | `39.747 ms` | `26 ms` | `34 ms` | `112 ms` (`0.112 s`) |
-| **100** | `78.983 ms` | `25 ms` | `34 ms` | `217 ms` (`0.217 s`) |
-| **250** | `195.616 ms` | `25 ms` | `34 ms` | `542 ms` (`0.542 s`) |
-| **500** | `407.283 ms` | `26 ms` | `34 ms` | `1,094 ms` (`1.094 s`) |
+## Remaining verification
 
----
+Hosted Supabase recovery and factor changes, restricted PostgreSQL runtime roles, real Shark permission and wallet evidence, exchange-side order identity, live fills, provider delivery, process termination during submission, network partitions and sustained multi-replica load remain unverified. No real orders or external notifications were sent. Simulated 20-client stream loss and worker batches through 500 clients do not establish real exchange capacity.
 
-## 3. Detailed Test Case Explanations by Package
+## Go execution inventory
 
-### A. PostgreSQL Integration & Crash Recovery (`internal/repository`, `internal/trading`)
-- **`TestDurableRecovery` (`recovery_test.go`):** Verifies AAL2 membership enforcement, cross-organization rejection, credential rotation without an active key, operator replacement denial, stale credential revision rejection, client consent vs operator pause, risk limit tightening, event deduplication, expired lease claim recovery, reconciliation, restored exposure, report filters, `PAPER`/`LIVE` mode isolation, and daily notification delivery deduplication.
-- **`TestExchangeWorkflow` (`workflow_test.go`):** Verifies typed Shark event parsing, owner-only account sync refresh, key revision rotation (`Revision == 2`), selective execution for 2 consenting clients out of 3, duplicate replay rejection, lost acknowledgement recovery, open position reconstruction across restart, managed `EXIT` closure, and 4 persisted `execution_attempts`.
+Each entry below passed. The inventory comes from the instrumented Go JSON test output. Individual subcases are shown in place of their parent tests.
 
-### B. Exchange Adapters (`internal/exchanges`, coverage `23.4%`)
-- **`TestSharkAdapter_GETSigningHeadersAndTimestamp` / `TestSharkAdapter_POSTListenKeyAndPlaceOrderSigning`:** Asserts exact `api-key` and `signature` HMAC-SHA256 headers, query-string signing for `GET`, and compact JSON string `timestamp` for `POST`.
-- **`TestSharkAdapter_UnknownPermissionsAndMarketType`:** Confirms read-only `/v1/order/open-orders` returns `UNKNOWN` permissions (never assuming `READ_TRADE`), and unrecognized market types return `UNKNOWN` (never defaulting to `SPOT`).
-- **`TestMatchSharkOrder` / `TestSharkReadAndWalletEvidence` / `TestSharkStatusUnavailable`:** Tests Shark order matching across array/wrapped responses, wallet/read evidence edge cases (`available`, `known_zero`, `malformed`, `missing`, `negative`, `wallet_only`, `wrong_currency`), and HTTP `401`/`403`/`404`/`408`/`429`/`500`/`503` handling.
-- **Registry Adapter Tests:** `TestBinanceAdapter_RejectsWithdrawalEnabledKey`, `TestBybitAdapter_ValidatesReadTradeNoWithdraw`, `TestOKXAdapter_RequiresPassphrase`.
+### api (47)
 
-### C. Execution Engine & Worker Pool (`internal/execution`, coverage `67.1%`)
-- **`TestStateTransitions` & `TestTerminalAndRecoveryStates`:** Enforces valid state transitions (`QUEUED` → `CLAIMED` → `SUBMITTING` → `ACCEPTED` / `PARTIALLY_FILLED` / `FILLED` / `RECONCILIATION_REQUIRED` / `CANCEL_PENDING` / `CANCELLED`) and blocks invalid transitions.
-- **`TestWorkerPool_ReconciliationRequiredNeverCallsPlaceOrder` & `TestWorkerPool_ExpiredLeaseBlocksSubmissionAndRecordsAttempt`:** Proves `RECONCILIATION_REQUIRED` and expired-lease jobs call `GetOrderStatus` (`reconcileOnly`) and never blindly resubmit `PlaceOrder`.
-- **`TestDispatchFailureMatrix` & `TestExchangeEvidence` & `TestRevokeWhileQueued`:** Covers `lost_ack`, `missing_key`, `missing_key_on_restart`, `partial`, `pending_lookup`, `rejected`, `revoked`, `throttled`, `uncertain_on_restart`, and verifies queued jobs are cancelled if client authorization is revoked before submission.
-- **`TestParallelBatches`:** Benchmarks parallel dispatch across `1` to `500` clients.
+- `TestSessionRoutes//audit`
+- `TestSessionRoutes//clients`
+- `TestSessionRoutes//exchanges/shark/pause`
+- `TestSessionRoutes//master/automation`
+- `TestSessionRoutes//master/connection`
+- `TestSessionRoutes//master/events`
+- `TestSessionRoutes//master/positions`
+- `TestSessionRoutes//master/reconcile`
+- `TestSessionRoutes//trading/emergency-stop`
+- `TestSessionRoutes/LIVE`
+- `TestSessionRoutes/PAPER`
+- `TestSessionRoutes/action=unknown`
+- `TestSessionRoutes/from=2025-01-01T00:00:00Z&to=2025-01-01T00:00:00Z`
+- `TestSessionRoutes/from=yesterday`
+- `TestSessionRoutes/metric=fee`
+- `TestSessionRoutes/to=later`
+- `TestUnauthenticatedRoutes/GET_/accounts`
+- `TestUnauthenticatedRoutes/GET_/analytics/latency`
+- `TestUnauthenticatedRoutes/GET_/audit`
+- `TestUnauthenticatedRoutes/GET_/auth/me`
+- `TestUnauthenticatedRoutes/GET_/dashboard`
+- `TestUnauthenticatedRoutes/GET_/exchanges`
+- `TestUnauthenticatedRoutes/GET_/executions`
+- `TestUnauthenticatedRoutes/GET_/latency/percentiles`
+- `TestUnauthenticatedRoutes/GET_/master/connection`
+- `TestUnauthenticatedRoutes/GET_/master/events`
+- `TestUnauthenticatedRoutes/GET_/master/positions`
+- `TestUnauthenticatedRoutes/GET_/notifications`
+- `TestUnauthenticatedRoutes/GET_/notifications/daily`
+- `TestUnauthenticatedRoutes/GET_/positions`
+- `TestUnauthenticatedRoutes/GET_/reports/confirmations`
+- `TestUnauthenticatedRoutes/POST_/accounts/fixture/connect`
+- `TestUnauthenticatedRoutes/POST_/accounts/fixture/revoke`
+- `TestUnauthenticatedRoutes/POST_/accounts/fixture/rotate-credentials`
+- `TestUnauthenticatedRoutes/POST_/accounts/fixture/sync`
+- `TestUnauthenticatedRoutes/POST_/accounts/fixture/toggle-automation`
+- `TestUnauthenticatedRoutes/POST_/accounts/fixture/verify-permissions`
+- `TestUnauthenticatedRoutes/POST_/clients`
+- `TestUnauthenticatedRoutes/POST_/exchanges/shark/pause`
+- `TestUnauthenticatedRoutes/POST_/master/automation`
+- `TestUnauthenticatedRoutes/POST_/master/connection`
+- `TestUnauthenticatedRoutes/POST_/master/connection/revoke`
+- `TestUnauthenticatedRoutes/POST_/master/connection/test`
+- `TestUnauthenticatedRoutes/POST_/master/reconcile`
+- `TestUnauthenticatedRoutes/POST_/trading/emergency-stop`
+- `TestUnauthenticatedRoutes/PUT_/accounts/fixture/limits`
+- `TestUnauthenticatedRoutes/PUT_/notifications/daily`
 
-### D. Master Stream Listener & Multi-Tenancy (`internal/listener`, coverage `72.3%`)
-- **`TestListenerManager_ThreeOrganizationsConcurrent`:** Runs 3 organizations simultaneously and proves stopping `org-B` leaves `org-A` and `org-C` active without data races.
-- **`TestSharkMasterListener_MockSocketIOStreamIntegration` & `TestSharkMasterListener_RejectsRootNamespaceAck`:** Validates Engine.IO v4 handshake (`0{...}`), exact `/auth-stream/{listenKey}` namespace `40` CONNECT/ACK, `2`/`3` ping/pong, `PUT /v1/retail/listen-key` renewal, and rejection of root `40` ACKs.
-- **`TestSharkMasterListener_AllDocumentedEventFixturesAndPolicies` & `TestSharkMasterListener_MissingPositionSideAndNewTradeRESTRecovery` & `TestSharkMasterListener_OnAcceptAndCancelRemainingPolicy` & `TestSharkMasterListener_UnknownMarketTypeRejected`:** Validates incremental delta copying across `newOrder`, `orderPartiallyFilled`, `newTrade`, `orderFilled`, `updateOrder`, `orderCancelled`, `orderFailed`, `newPosition`, `updatePosition`, `closePosition`, and `sessionExpired`, plus REST metadata recovery and `ON_ACCEPT` cancellation detection.
+### config (7)
 
-### E. Risk, Security, Middleware, P&L & Notifications
-- **Risk (`internal/risk`, `66.2%`):** `TestEntryAndExitBoundaries` (21 boundary cases: exact limits, exit after revoke, exit while stopped, exposure, frequency, insufficient balance, leverage, loss, margin, max size, negative, no price, outage, paused, positions, price deviation, reduce while capped, unknown permissions, value, wrong exchange, zero) + `TestValidate_*`.
-- **Security (`internal/security`, `77.6%`):** `TestEnvelopeEncryptionRoundTrip` & `TestBoundEnvelope` (AES-256-GCM DEK/KEK encryption and AAD context binding).
-- **Middleware (`internal/middleware`):** `TestDemoIdentityBoundary` (prevents DEMO identity leakage into non-DEMO/production contexts).
-- **P&L (`internal/pnl`, `75.0%`):** `TestPositionBook_WeightedAverageAndRealizedPnL`, `TestCashFlowConservation`, `TestInvalidFillIsInert`, `TestShortAndReverse`.
-- **Notifications (`internal/notifications`, `34.5%`):** `TestReceipts` (provider receipt tracking and deduplication).
-- **Trading & Latency (`internal/trading`, `39.4%`):** `TestAllSyncStates` (9 sync states), `TestAutoCopy_MultiTenantIsolationAndAllClientPermissions`, `TestAutoCopy_OffAndEmergencyStopStillPropagateCancellations`, `TestVirtualEnvironment_MasterNetworkConditions`, and `latency_test.go`.
+- `TestModeGuards/LIVE_unexpected`
+- `TestModeGuards/LiVe_`
+- `TestModeGuards/_`
+- `TestModeGuards/_demo__false`
+- `TestModeGuards/live_false`
+- `TestModeGuards/paper_false`
+- `TestModeGuards/unknown_false`
 
-### F. Frontend Unit & Browser E2E (`frontend/`)
-- **Vitest (`6/6` passed):**
-  - `src/test/app.test.tsx` (`4` tests): unauthenticated redirect to `/login`, theme toggle persistence, DEMO Master navigation without manual trade ticket, and API/session error handling.
-  - `src/lib/timing.test.ts` (`2` tests): P1–P100 nearest-rank percentile math and dispatch spread excluding missing timestamps.
-- **Playwright Chromium E2E (`2/2` specs passed in `36.8 s`):**
-  - `e2e/login.spec.ts`: Full Chromium login + TOTP MFA flow for both `master_trader` and `client` roles using local Auth and API fixtures.
+### exchanges (21)
 
----
+- `TestBinanceAdapter_RejectsWithdrawalEnabledKey`
+- `TestBybitAdapter_ValidatesReadTradeNoWithdraw`
+- `TestMatchSharkOrder`
+- `TestOKXAdapter_RequiresPassphrase`
+- `TestSharkAdapter_GETSigningHeadersAndTimestamp`
+- `TestSharkAdapter_POSTListenKeyAndPlaceOrderSigning`
+- `TestSharkAdapter_UnknownPermissionsAndMarketType`
+- `TestSharkReadAndWalletEvidence/available`
+- `TestSharkReadAndWalletEvidence/known_zero`
+- `TestSharkReadAndWalletEvidence/malformed`
+- `TestSharkReadAndWalletEvidence/missing`
+- `TestSharkReadAndWalletEvidence/negative`
+- `TestSharkReadAndWalletEvidence/wallet_only`
+- `TestSharkReadAndWalletEvidence/wrong_currency`
+- `TestSharkStatusUnavailable/401`
+- `TestSharkStatusUnavailable/403`
+- `TestSharkStatusUnavailable/404`
+- `TestSharkStatusUnavailable/408`
+- `TestSharkStatusUnavailable/429`
+- `TestSharkStatusUnavailable/500`
+- `TestSharkStatusUnavailable/503`
 
-## 4. Remaining External Verification Before Live Trading
-- Hosted Supabase Auth recovery & live factor enrollment/verification.
-- Restricted (non-superuser) PostgreSQL runtime role verification under RLS.
-- Authorized **SharkExchange** sandbox / micro-capital verification (real `/v1/retail/listen-key`, `/auth-stream/{listenKey}` live payloads, `PlaceOrder`, `GetOrderStatus`, `CancelOrder`, and operator permission attestation).
-- Real email/WhatsApp provider delivery verification.
+### execution (31)
+
+- `TestDispatchFailureMatrix/lost_ack`
+- `TestDispatchFailureMatrix/missing_key`
+- `TestDispatchFailureMatrix/missing_key_on_restart`
+- `TestDispatchFailureMatrix/normal`
+- `TestDispatchFailureMatrix/partial`
+- `TestDispatchFailureMatrix/pending_lookup`
+- `TestDispatchFailureMatrix/rejected`
+- `TestDispatchFailureMatrix/revoked`
+- `TestDispatchFailureMatrix/throttled`
+- `TestDispatchFailureMatrix/uncertain_on_restart`
+- `TestExchangeEvidence/ACCEPTED_0@0`
+- `TestExchangeEvidence/ACCEPTED_1@100`
+- `TestExchangeEvidence/CANCELLED_-1@100`
+- `TestExchangeEvidence/CANCELLED_1@100`
+- `TestExchangeEvidence/CANCELLED_3@100`
+- `TestExchangeEvidence/FILLED_1@100`
+- `TestExchangeEvidence/FILLED_2@0`
+- `TestExchangeEvidence/FILLED_2@100`
+- `TestExchangeEvidence/PARTIALLY_FILLED_0.001@100`
+- `TestExchangeEvidence/PARTIALLY_FILLED_0@0`
+- `TestExchangeEvidence/PARTIALLY_FILLED_2@100`
+- `TestExchangeEvidence/REJECTED_0@0`
+- `TestExchangeEvidence/REJECTED_1@100`
+- `TestExchangeEvidence/SUBMITTED_0@0`
+- `TestExchangeEvidence/UNKNOWN_0@0`
+- `TestParallelBatches`
+- `TestRevokeWhileQueued`
+- `TestStateTransitions`
+- `TestTerminalAndRecoveryStates`
+- `TestWorkerPool_ExpiredLeaseBlocksSubmissionAndRecordsAttempt`
+- `TestWorkerPool_ReconciliationRequiredNeverCallsPlaceOrder`
+
+### listener (7)
+
+- `TestListenerManager_ThreeOrganizationsConcurrent`
+- `TestSharkMasterListener_AllDocumentedEventFixturesAndPolicies`
+- `TestSharkMasterListener_MissingPositionSideAndNewTradeRESTRecovery`
+- `TestSharkMasterListener_MockSocketIOStreamIntegration`
+- `TestSharkMasterListener_OnAcceptAndCancelRemainingPolicy`
+- `TestSharkMasterListener_RejectsRootNamespaceAck`
+- `TestSharkMasterListener_UnknownMarketTypeRejected`
+
+### middleware (1)
+
+- `TestDemoIdentityBoundary`
+
+### notifications (1)
+
+- `TestReceipts`
+
+### pnl (4)
+
+- `TestCashFlowConservation`
+- `TestInvalidFillIsInert`
+- `TestPositionBook_WeightedAverageAndRealizedPnL`
+- `TestShortAndReverse`
+
+### risk (25)
+
+- `TestEntryAndExitBoundaries/exact_limits`
+- `TestEntryAndExitBoundaries/exit_after_revoke`
+- `TestEntryAndExitBoundaries/exit_while_stopped`
+- `TestEntryAndExitBoundaries/exposure`
+- `TestEntryAndExitBoundaries/frequency`
+- `TestEntryAndExitBoundaries/insufficient`
+- `TestEntryAndExitBoundaries/leverage`
+- `TestEntryAndExitBoundaries/loss`
+- `TestEntryAndExitBoundaries/margin`
+- `TestEntryAndExitBoundaries/max_size`
+- `TestEntryAndExitBoundaries/negative`
+- `TestEntryAndExitBoundaries/no_price`
+- `TestEntryAndExitBoundaries/outage`
+- `TestEntryAndExitBoundaries/paused`
+- `TestEntryAndExitBoundaries/positions`
+- `TestEntryAndExitBoundaries/price_deviation`
+- `TestEntryAndExitBoundaries/reduce_while_capped`
+- `TestEntryAndExitBoundaries/unknown_permissions`
+- `TestEntryAndExitBoundaries/value`
+- `TestEntryAndExitBoundaries/wrong_exchange`
+- `TestEntryAndExitBoundaries/zero`
+- `TestValidate_EnforcesAllClientPermissionsAndLimitPrice`
+- `TestValidate_GlobalEmergencyStopBlocks`
+- `TestValidate_PassesValidOrder`
+- `TestValidate_WithdrawalEnabledRejected`
+
+### security (2)
+
+- `TestBoundEnvelope`
+- `TestEnvelopeEncryptionRoundTrip`
+
+### trading (17)
+
+- `TestAllSyncStates/BALANCE_UNKNOWN`
+- `TestAllSyncStates/NOT_CONNECTED`
+- `TestAllSyncStates/PENDING`
+- `TestAllSyncStates/READ_ONLY`
+- `TestAllSyncStates/STALE`
+- `TestAllSyncStates/SYNCED`
+- `TestAllSyncStates/SYNC_FAILED`
+- `TestAllSyncStates/UNVERIFIED`
+- `TestAllSyncStates/WITHDRAWAL_ENABLED`
+- `TestAutoCopy_MultiTenantIsolationAndAllClientPermissions`
+- `TestAutoCopy_OffAndEmergencyStopStillPropagateCancellations`
+- `TestAutoCopy_OnAcceptCancellationPropagatesToClientExchange`
+- `TestLatencyFilterExclusions`
+- `TestScopedTiming`
+- `TestSyncStates`
+- `TestVirtualEnvironment_MasterNetworkConditions/Degraded_Master_Network_HighPing_350ms_And_WSDrop_RESTFallback`
+- `TestVirtualEnvironment_MasterNetworkConditions/Healthy_Master_Network_30ms`
+
+### websocket (3)
+
+- `TestAuthenticatedSocketLifecycle`
+- `TestConcurrentHistory`
+- `TestScopedFanout`

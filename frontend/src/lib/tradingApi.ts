@@ -196,7 +196,7 @@ export const tradingApi = {
     display_name: string;
     email: string;
     phone_e164?: string;
-    exchange_code: 'shark' | 'binance' | 'bybit' | 'okx';
+    exchange_code: 'shark' | 'binance' | 'bybit' | 'okx' | 'delta_india';
     account_label: string;
     sizing_mode: 'FIXED_QUANTITY' | 'MASTER_MULTIPLIER' | 'ALLOCATION_PERCENTAGE';
     master_multiplier: string;
@@ -210,6 +210,11 @@ export const tradingApi = {
       body: JSON.stringify(payload),
     }),
   syncAccount: (id: string) => apiRequest<{updated:boolean}>(`/accounts/${id}/sync`, {method:'POST',timeoutMs:18000}),
+  testDelta: (id: string, api_key: string, api_secret: string) =>
+    apiRequest<{ available_usd: string }>(`/accounts/${id}/test-delta`, {
+      method: 'POST',
+      body: JSON.stringify({ exchange_code: 'delta_india', api_key, api_secret }),
+    }),
   connectAccountAPI: (
     accountId: string,
     payload: { exchange_code: string; api_key: string; api_secret: string; passphrase?: string },

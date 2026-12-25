@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"github.com/jackc/pgx/v5"
+	"github.com/shopspring/decimal"
 )
 
 // BeginSubmission commits the attempt and the state transition together before
@@ -25,6 +26,13 @@ func (r *PostgresRepository) BeginSubmission(ctx context.Context, j ClaimedExecu
    JOIN account_exchange_connections x ON x.client_account_id=a.id AND x.exchange_id=e.id AND x.organization_id=o.id
    JOIN encrypted_exchange_credentials k ON k.client_account_id=a.id AND k.organization_id=o.id AND k.exchange_id=e.id
    WHERE j.id=$1 AND j.organization_id=$2 AND j.client_account_id=a.id AND j.organization_id=o.id AND j.exchange_id=e.id
+   AND (e.code<>'delta_india' OR j.trading_mode<>'LIVE' OR (
+   $9::numeric>0 AND (j.reduce_only OR j.requested_quantity*$9::numeric<=r.max_order_value_usdt)
+   AND EXISTS(SELECT FROM master_detected_events m WHERE m.organization_id=j.organization_id
+   AND m.master_connection_id=j.master_connection_id AND m.event_dedup_key=j.master_event_id
+   AND m.detected_at BETWEEN clock_timestamp()-interval '30 seconds' AND clock_timestamp()
+   AND abs($9::numeric-coalesce(nullif(m.avg_fill_price,0),m.limit_price))*100
+    <=r.max_price_deviation_pct*coalesce(nullif(m.avg_fill_price,0),m.limit_price))))
    AND j.client_account_id=$8 AND j.status='CLAIMED'
    AND EXISTS(SELECT FROM organization_members om JOIN profiles pr ON pr.id=om.user_id AND pr.is_active JOIN roles role ON role.id=om.role_id
     WHERE om.organization_id=o.id AND om.user_id=c.user_id AND om.is_active AND role.name='client')
@@ -53,8 +61,8 @@ func (r *PostgresRepository) BeginSubmission(ctx context.Context, j ClaimedExecu
   )
   INSERT INTO execution_attempts(execution_job_id,organization_id,client_account_id,master_event_id,client_order_id,attempt_number,submitted_at,request_payload)
   SELECT id,organization_id,client_account_id,master_event_id,client_order_id,attempt_count,submitted_at,
-  jsonb_build_object('symbol',symbol,'side',side,'quantity',requested_quantity,'reduceOnly',reduce_only,'price',limit_price,'type',order_type)
-  FROM intent`, j.ID, j.OrganizationID, j.LeaseExpiresAt, j.AttemptCount, mode, revision, owner, j.ClientAccountID)
+  jsonb_build_object('symbol',symbol,'side',side,'quantity',requested_quantity,'reduceOnly',reduce_only,'price',limit_price,'type',order_type) || CASE WHEN $9::numeric>0 THEN jsonb_build_object('deltaLimitUSD',$9::numeric,'deltaIOC',order_type='MARKET') ELSE '{}'::jsonb END
+  FROM intent`, j.ID, j.OrganizationID, j.LeaseExpiresAt, j.AttemptCount, mode, revision, owner, j.ClientAccountID, j.DeltaPrice.String())
 		if err != nil {
 			return err
 		}
@@ -63,4 +71,21 @@ func (r *PostgresRepository) BeginSubmission(ctx context.Context, j ClaimedExecu
 		}
 		return nil
 	})
+}
+
+// DeltaReference loads durable Shark evidence for a claimed job, including after
+// restart. Do not substitute a later Shark ticker for a missing fill price.
+func (r *PostgresRepository) DeltaReference(ctx context.Context, j ClaimedExecutionJob, owner string) (decimal.Decimal, decimal.Decimal, error) {
+	var ref, tolerance decimal.Decimal
+	err := r.db.WithTenantTx(ctx, owner, j.OrganizationID, "master_trader", func(tx pgx.Tx) error {
+		return tx.QueryRow(ctx, `SELECT coalesce(nullif(m.avg_fill_price,0),m.limit_price),r.max_price_deviation_pct
+ FROM execution_jobs j JOIN master_detected_events m ON m.organization_id=j.organization_id
+ AND m.master_connection_id=j.master_connection_id AND m.event_dedup_key=j.master_event_id
+ JOIN account_risk_settings r ON r.client_account_id=j.client_account_id
+ WHERE j.id=$1 AND j.organization_id=$2 AND j.client_account_id=$3 AND j.status='CLAIMED'
+ AND m.exchange_code='shark' AND m.market_type='FUTURES' AND j.market_type=m.market_type
+ AND m.symbol=j.symbol||'T' AND m.side=j.side AND m.reduce_only=j.reduce_only
+ AND m.detected_at BETWEEN now()-interval '30 seconds' AND now()`, j.ID, j.OrganizationID, j.ClientAccountID).Scan(&ref, &tolerance)
+	})
+	return ref, tolerance, err
 }

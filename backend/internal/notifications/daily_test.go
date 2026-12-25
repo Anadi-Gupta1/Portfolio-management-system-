@@ -30,6 +30,14 @@ func TestReceipts(t *testing.T) {
 		want    DeliveryStatus
 	}{
 		{ChannelEmail, 200, `{"id":"abc"}`, StatusAccepted}, {ChannelWhatsApp, 200, `{"messages":[{"id":"abc"}]}`, StatusAccepted}, {ChannelEmail, 200, "{}", StatusUnknown}, {ChannelEmail, 503, "", StatusUnknown}, {ChannelEmail, 429, "", StatusRetryPending}, {ChannelEmail, 400, "", StatusFailed},
+		{ChannelWhatsApp, 200, `{"messages":[]}`, StatusUnknown},
+		{ChannelWhatsApp, 200, `{"messages":[{"id":"a"},{"id":"b"}]}`, StatusUnknown},
+		{ChannelEmail, 200, `{"id":"` + strings.Repeat("a", 257) + `"}`, StatusUnknown},
+		{ChannelEmail, 202, "not-json", StatusUnknown},
+		{ChannelEmail, 408, "", StatusUnknown},
+		{ChannelWhatsApp, 409, "", StatusUnknown},
+		{ChannelWhatsApp, 429, "", StatusRetryPending},
+		{ChannelEmail, 403, "", StatusFailed},
 	} {
 		got, _ := send(context.Background(), &http.Client{Transport: receiptTransport{test.code, test.body}}, Notification{Channel: test.channel}, "fixture")
 		if got != test.want {

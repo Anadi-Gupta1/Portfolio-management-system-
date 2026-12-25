@@ -20,7 +20,7 @@ export const ExchangesPage: React.FC = () => {
   const [connectError, setConnectError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
-  const { data: accounts = [] } = useQuery({
+  const { data: allAccounts = [] } = useQuery({
     queryKey: ['accounts'],
     queryFn: () => (isDemoToken ? Promise.resolve([]) : tradingApi.getAccounts()),
   });
@@ -30,6 +30,7 @@ export const ExchangesPage: React.FC = () => {
     queryFn: () => (isDemoToken ? Promise.resolve(exchanges) : tradingApi.getExchanges()),
   });
 
+  const accounts = allAccounts.filter((a) => a.exchange_code === 'shark');
   const list = isDemoToken ? exchanges : fetchedExchanges;
 
   const togglePause = async (code: string, paused: boolean) => {
@@ -123,7 +124,7 @@ export const ExchangesPage: React.FC = () => {
               </div>
               <div className="flex justify-between">
                 <span className="text-muted-foreground">Supported Markets</span>
-                <span>{ex.code === 'shark' ? 'SPOT, FUTURES (Reduce-Only)' : 'Pending Verification'}</span>
+                <span>{ex.code === 'shark' ? 'SPOT, FUTURES (Reduce-Only)' : ex.code === 'delta_india' ? 'USD perpetual futures · client only' : 'Pending Verification'}</span>
               </div>
               {ex.is_enabled && (
                 <div className="pt-2 flex justify-end">

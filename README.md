@@ -8,6 +8,8 @@ ApexSync observes trades placed on the master exchange and distributes eligible 
 - **Backend (`backend/`)**: Go (Golang), Gin framework, `pgx/v5`, `gorilla/websocket`, structured `slog` logging, AES-256-GCM credential encryption, bounded concurrent worker pools, durable PostgreSQL job queue, and exchange adapters (Shark Exchange + Mock/Paper adapter + extensible Binance/Bybit/OKX interfaces).
 - **Database (`supabase/`)**: Supabase PostgreSQL schema with `NUMERIC` financial precision, Row Level Security (RLS), tenant isolation, immutable financial ledger, and transactional outbox.
 
+See [Delta India client setup and verification](docs/DELTA_INDIA.md) for Shark master accounts.
+
 ## Trading Modes
 
 1. **DEMO**: Simulated market data & mock execution; zero external exchange calls.
@@ -20,7 +22,7 @@ ApexSync observes trades placed on the master exchange and distributes eligible 
    ```bash
    cp .env.example .env
    ```
-2. Follow [database setup](docs/DEPLOYMENT.md) through 015, including the pre-009 compatibility step. Export the configured backend variables in the API shell and provide only public Vite settings to the frontend.
+2. Follow [database setup](docs/DEPLOYMENT.md) through 016, including the pre-009 compatibility step. Export the configured backend variables in the API shell and provide only public Vite settings to the frontend.
 3. Start the Go backend:
    ```bash
    cd backend

@@ -157,8 +157,8 @@ func (r *PostgresRepository) CreateClientWithAccount(ctx context.Context, in Cre
 
 		_, err = tx.Exec(ctx,
 			`INSERT INTO account_permissions (client_account_id, automated_trading_enabled, copy_master_buy, copy_master_sell, copy_master_exit, allow_spot_trading, allow_derivatives_trading)
-			 VALUES ($1, FALSE, TRUE, TRUE, TRUE, TRUE, $2)`,
-			accountID, in.ExchangeCode != "binance",
+			 VALUES ($1, FALSE, TRUE, TRUE, TRUE, $3, $2)`,
+			accountID, in.ExchangeCode != "binance", in.ExchangeCode != "delta_india",
 		)
 		if err != nil {
 			return fmt.Errorf("insert permissions: %w", err)
@@ -181,6 +181,11 @@ func (r *PostgresRepository) CreateClientWithAccount(ctx context.Context, in Cre
 		)
 		if err != nil {
 			return fmt.Errorf("insert risk settings: %w", err)
+		}
+		if in.ExchangeCode == "delta_india" {
+			if _, err = tx.Exec(ctx, `UPDATE account_risk_settings SET allowed_market_types='["FUTURES"]',allowed_symbols='["BTC/USD","ETH/USD","SOL/USD"]' WHERE client_account_id=$1`, accountID); err != nil {
+				return err
+			}
 		}
 
 		out = CreatedAccountRecord{ClientID: clientID, AccountID: accountID, ExchangeID: exchangeID}
@@ -760,12 +765,13 @@ func (r *PostgresRepository) UpdateMasterEventDispatch(ctx context.Context, orgI
 }
 
 type PersistedJobSpec struct {
-	JobID         string
-	AccountID     string
-	ClientOrderID string
-	Qty           decimal.Decimal
-	ReduceOnly    bool
-	Status        string
+	ExchangeCode, Symbol string
+	JobID                string
+	AccountID            string
+	ClientOrderID        string
+	Qty                  decimal.Decimal
+	ReduceOnly           bool
+	Status               string
 }
 
 func (r *PostgresRepository) PersistCopyCommandAndJobs(
@@ -811,6 +817,12 @@ func (r *PostgresRepository) PersistCopyCommandAndJobs(
 		}
 
 		for _, j := range jobs {
+			if j.ExchangeCode == "" {
+				j.ExchangeCode = exchangeCode
+			}
+			if j.Symbol == "" {
+				j.Symbol = symbol
+			}
 			jobSide := side
 			if jobSide == "EXIT" {
 				jobSide = "SELL"
@@ -819,10 +831,10 @@ func (r *PostgresRepository) PersistCopyCommandAndJobs(
 			_, err := tx.Exec(ctx,
 				`INSERT INTO execution_jobs
 				 (id, organization_id, master_trade_id, master_event_id, client_account_id, exchange_id, idempotency_key, client_order_id, trading_mode, market_type, symbol, side, order_type, reduce_only, requested_quantity, remaining_quantity, limit_price, status,credential_revision,master_connection_id)
-				 VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15::numeric, $15::numeric, $16::numeric, 'QUEUED',(SELECT key_version FROM encrypted_exchange_credentials WHERE client_account_id=$5 AND is_active),(SELECT master_connection_id FROM master_detected_events WHERE organization_id=$2 AND event_dedup_key=$4 AND exchange_code='shark'))
+				 VALUES ($1, $2, $3, $4, $5, (SELECT e.id FROM client_accounts ca JOIN exchanges e ON e.id=ca.exchange_id WHERE ca.id=$5 AND ca.organization_id=$2 AND e.code=$6), $7, $8, $9, $10, $11, $12, $13, $14, $15::numeric, $15::numeric, $16::numeric, 'QUEUED',(SELECT key_version FROM encrypted_exchange_credentials WHERE client_account_id=$5 AND is_active),(SELECT master_connection_id FROM master_detected_events WHERE organization_id=$2 AND event_dedup_key=$4 AND exchange_code='shark'))
 				 ON CONFLICT (idempotency_key) DO NOTHING`,
-				j.JobID, orgID, authoritativeMasterID, idempotencyKey, j.AccountID, exchID,
-				jobIdemp, j.ClientOrderID, tradingMode, marketType, symbol, jobSide, orderType, j.ReduceOnly, j.Qty.String(), limitStr,
+				j.JobID, orgID, authoritativeMasterID, idempotencyKey, j.AccountID, j.ExchangeCode,
+				jobIdemp, j.ClientOrderID, tradingMode, marketType, j.Symbol, jobSide, orderType, j.ReduceOnly, j.Qty.String(), limitStr,
 			)
 			if err != nil {
 				return err
@@ -916,6 +928,7 @@ func (r *PostgresRepository) UpsertMasterPosition(ctx context.Context, pos liste
 
 // ClaimedExecutionJob represents a row claimed from execution_jobs using FOR UPDATE SKIP LOCKED.
 type ClaimedExecutionJob struct {
+	DeltaPrice                            decimal.Decimal
 	PreviousQty, PreviousAvg, PreviousFee decimal.Decimal
 	CredentialRevision                    int
 	ID                                    string
@@ -1038,7 +1051,9 @@ func (r *PostgresRepository) ClaimExpiredOrReconcilableJobs(ctx context.Context,
 			SELECT ej.id
 			FROM execution_jobs ej
 			WHERE ej.trading_mode=$3 AND (ej.status IN ('SUBMITTING','SUBMITTED','ACCEPTED','PARTIALLY_FILLED','UNKNOWN','RECONCILIATION_REQUIRED')
- OR (ej.status IN ('CLAIMED','FAILED') AND ej.submitted_at IS NOT NULL))
+ OR (ej.status IN ('CLAIMED','FAILED') AND ej.submitted_at IS NOT NULL)
+ OR (ej.status='CANCEL_PENDING' AND ej.trading_mode='LIVE' AND ej.submitted_at IS NOT NULL
+ AND ej.exchange_id=(SELECT id FROM exchanges WHERE code='delta_india')))
  AND (ej.next_retry_at IS NULL OR ej.next_retry_at<=now()) AND (ej.lease_expires_at IS NULL OR ej.lease_expires_at<now())
  ORDER BY ej.updated_at ASC
 			FOR UPDATE SKIP LOCKED
@@ -1390,7 +1405,7 @@ func (r *PostgresRepository) SaveRefresh(ctx context.Context, org, owner, id str
 		}
 		if status == "CONNECTED" && known {
 			if _, err := tx.Exec(ctx, `INSERT INTO balance_snapshots(organization_id,client_account_id,asset,available,locked,trading_mode,credential_revision)
- SELECT id,$1,'USDT',$3,$4,trading_mode,$5 FROM organizations WHERE id=$2`, id, org, available.String(), locked.String(), revision); err != nil {
+ SELECT id,$1,CASE WHEN EXISTS(SELECT FROM client_accounts ca JOIN exchanges e ON e.id=ca.exchange_id WHERE ca.id=$1 AND e.code='delta_india') THEN 'USD' ELSE 'USDT' END,$3,$4,trading_mode,$5 FROM organizations WHERE id=$2`, id, org, available.String(), locked.String(), revision); err != nil {
 				return err
 			}
 			_, err = tx.Exec(ctx, `update client_accounts set available_balance=$2,locked_balance=$3,last_sync_at=now() where id=$1`, id, available.String(), locked.String())

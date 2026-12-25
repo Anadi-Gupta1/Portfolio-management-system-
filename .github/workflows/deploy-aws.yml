@@ -1,0 +1,143 @@
+name: Deploy to AWS
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  id-token: write
+  contents: read
+
+concurrency:
+  group: deploy-aws-prod
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Build & Deploy to EC2 (Frontend + Backend)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Setup Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.23"
+          cache-dependency-path: backend/go.sum
+
+      - name: Build frontend
+        working-directory: frontend
+        env:
+          VITE_API_BASE_URL: ${{ vars.VITE_API_BASE_URL }}
+          VITE_WS_URL: ${{ vars.VITE_WS_URL }}
+          VITE_SUPABASE_URL: ${{ vars.VITE_SUPABASE_URL }}
+          VITE_SUPABASE_PUBLISHABLE_KEY: ${{ vars.VITE_SUPABASE_PUBLISHABLE_KEY }}
+          VITE_DEFAULT_TIMEZONE: ${{ vars.VITE_DEFAULT_TIMEZONE }}
+        run: |
+          npm ci
+          npm run build
+          tar -czf ../frontend-dist.tar.gz -C dist .
+
+      - name: Build backend binaries (linux/amd64)
+        working-directory: backend
+        run: |
+          mkdir -p ../dist-bin
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../dist-bin/api ./cmd/api
+          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o ../dist-bin/worker ./cmd/worker
+          tar -czf ../backend-bins.tar.gz -C ../dist-bin api worker
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ vars.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ vars.AWS_REGION }}
+
+      - name: Upload release artifacts to S3
+        env:
+          BUCKET: ${{ vars.DEPLOY_BUCKET }}
+          SHA: ${{ github.sha }}
+        run: |
+          aws s3 cp frontend-dist.tar.gz "s3://${BUCKET}/releases/frontend-dist.tar.gz"
+          aws s3 cp backend-bins.tar.gz "s3://${BUCKET}/releases/backend-bins.tar.gz"
+          aws s3 cp frontend-dist.tar.gz "s3://${BUCKET}/releases/archive/${SHA}-frontend-dist.tar.gz"
+          aws s3 cp backend-bins.tar.gz "s3://${BUCKET}/releases/archive/${SHA}-backend-bins.tar.gz"
+
+      - name: Deploy backend EC2 via SSM
+        env:
+          BUCKET: ${{ vars.DEPLOY_BUCKET }}
+          REGION: ${{ vars.AWS_REGION }}
+          BE_ID: ${{ vars.BACKEND_INSTANCE_ID }}
+        run: |
+          cat > be-deploy.json <<EOF
+          {
+            "commands": [
+              "set -euo pipefail",
+              "aws s3 cp s3://${BUCKET}/releases/backend-bins.tar.gz /tmp/backend-bins.tar.gz --region ${REGION}",
+              "rm -rf /tmp/apexsync-new && mkdir -p /tmp/apexsync-new",
+              "tar -xzf /tmp/backend-bins.tar.gz -C /tmp/apexsync-new && rm -f /tmp/backend-bins.tar.gz",
+              "install -o apexsync -g apexsync -m 0755 /tmp/apexsync-new/api /opt/apexsync/bin/api.new",
+              "install -o apexsync -g apexsync -m 0755 /tmp/apexsync-new/worker /opt/apexsync/bin/worker.new",
+              "mv /opt/apexsync/bin/api.new /opt/apexsync/bin/api",
+              "mv /opt/apexsync/bin/worker.new /opt/apexsync/bin/worker",
+              "rm -rf /tmp/apexsync-new",
+              "systemctl restart apexsync-api",
+              "if systemctl is-enabled --quiet apexsync-worker; then systemctl restart apexsync-worker; fi",
+              "systemctl is-active apexsync-api"
+            ]
+          }
+          EOF
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "${BE_ID}" \
+            --document-name AWS-RunShellScript \
+            --parameters file://be-deploy.json \
+            --query 'Command.CommandId' --output text)
+          aws ssm wait command-executed --command-id "${CMD_ID}" --instance-id "${BE_ID}"
+          STATUS=$(aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${BE_ID}" --query 'Status' --output text)
+          echo "Backend deploy status: ${STATUS}"
+          test "${STATUS}" = "Success"
+
+      - name: Deploy frontend EC2 via SSM
+        env:
+          BUCKET: ${{ vars.DEPLOY_BUCKET }}
+          REGION: ${{ vars.AWS_REGION }}
+          FE_ID: ${{ vars.FRONTEND_INSTANCE_ID }}
+        run: |
+          cat > fe-deploy.json <<EOF
+          {
+            "commands": [
+              "set -euo pipefail",
+              "aws s3 cp s3://${BUCKET}/releases/frontend-dist.tar.gz /tmp/frontend-dist.tar.gz --region ${REGION}",
+              "rm -rf /var/www/apexsync/* && tar -xzf /tmp/frontend-dist.tar.gz -C /var/www/apexsync && rm -f /tmp/frontend-dist.tar.gz",
+              "chown -R nginx:nginx /var/www/apexsync && chmod -R u=rwX,go=rX /var/www/apexsync",
+              "nginx -t && systemctl reload nginx"
+            ]
+          }
+          EOF
+          CMD_ID=$(aws ssm send-command \
+            --instance-ids "${FE_ID}" \
+            --document-name AWS-RunShellScript \
+            --parameters file://fe-deploy.json \
+            --query 'Command.CommandId' --output text)
+          aws ssm wait command-executed --command-id "${CMD_ID}" --instance-id "${FE_ID}"
+          STATUS=$(aws ssm get-command-invocation --command-id "${CMD_ID}" --instance-id "${FE_ID}" --query 'Status' --output text)
+          echo "Frontend deploy status: ${STATUS}"
+          test "${STATUS}" = "Success"
+
+      - name: Smoke check live HTTPS endpoints
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          for path in "/" "/login" "/health/live" "/health/ready"; do
+            CODE=$(curl -sS -m 10 -o /dev/null -w "%{http_code}" "${APP_URL}${path}")
+            echo "${APP_URL}${path} -> HTTP ${CODE}"
+            test "${CODE}" = "200"
+          done

@@ -27,6 +27,7 @@ interface AppState {
   user: AuthUser | null;
   accessToken: string | null;
   setSession: (user: AuthUser, token: string) => void;
+  setTradingMode: (mode: 'DEMO' | 'PAPER' | 'LIVE') => void;
   logout: () => void;
 
   sidebarCollapsed: boolean;
@@ -86,6 +87,8 @@ export const useAppStore = create<AppState>((set) => ({
   user: null,
   accessToken: null,
   setSession: (user, token) => set({ user, accessToken: token }),
+  setTradingMode: (trading_mode) =>
+    set((state) => (state.user ? { user: { ...state.user, trading_mode } } : state)),
   logout: () => set({ user: null, accessToken: null }),
 
   sidebarCollapsed: false,

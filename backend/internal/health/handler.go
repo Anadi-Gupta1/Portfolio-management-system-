@@ -22,15 +22,16 @@ func NewHandler(cfg *config.Config, db *database.DB) *Handler {
 func (h *Handler) Live(c *gin.Context) {
 	response.OK(c, "Service is live", gin.H{
 		"status":       "LIVE",
-		"trading_mode": h.cfg.TradingMode,
+		"trading_mode": h.cfg.GetTradingMode(),
 		"timestamp":    time.Now().UTC(),
 	})
 }
 
 func (h *Handler) Ready(c *gin.Context) {
+	mode := h.cfg.GetTradingMode()
 	dbStatus := "CONNECTED"
 	if err := h.db.Ready(c.Request.Context()); err != nil {
-		if h.cfg.TradingMode == config.ModeDemo {
+		if mode == config.ModeDemo {
 			dbStatus = "DEMO_IN_MEMORY"
 		} else {
 			response.Error(c, http.StatusServiceUnavailable, "NOT_READY", "Database dependency is unavailable")
@@ -41,8 +42,8 @@ func (h *Handler) Ready(c *gin.Context) {
 	response.OK(c, "Service is ready", gin.H{
 		"status":               "READY",
 		"database":             dbStatus,
-		"trading_mode":         h.cfg.TradingMode,
-		"live_trading_enabled": h.cfg.LiveTradingEnabled,
+		"trading_mode":         mode,
+		"live_trading_enabled": h.cfg.IsLiveTradingEnabled(),
 		"timestamp":            time.Now().UTC(),
 	})
 }

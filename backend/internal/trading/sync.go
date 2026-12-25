@@ -80,7 +80,7 @@ func (s *Service) refreshAccount(parent context.Context, a ClientAccount) bool {
 		var rows []exchanges.Balance
 		rows, err = adapter.GetBalances(ctx, creds)
 		for _, row := range rows {
-			if row.Asset == "USDT" && !row.Available.IsNegative() {
+			if row.Asset == exchanges.SettlementAsset(code) && !row.Available.IsNegative() {
 				balance = row.Available
 				locked = row.Locked
 				known = !row.Unavailable
