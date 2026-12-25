@@ -16,7 +16,7 @@ import (
 )
 
 func LocalDemo(cfg *config.Config) bool {
-	return cfg.TradingMode == config.ModeDemo && (cfg.AppEnv == "development" || cfg.AppEnv == "test" || cfg.AppEnv == "")
+	return cfg.GetTradingMode() == config.ModeDemo && (cfg.AppEnv == "development" || cfg.AppEnv == "test" || cfg.AppEnv == "")
 }
 
 var denied = errors.New("verified membership and MFA required")
@@ -63,7 +63,7 @@ func Session(ctx context.Context, cfg *config.Config, db *database.DB, token, or
 		return nil, denied
 	}
 	a := &AuthClaims{UserID: identity.ID, Email: identity.Email, RegisteredClaims: claims.RegisteredClaims}
-	err = db.Pool.QueryRow(ctx, `select organization_id::text,role_name,coalesce(client_id::text,'') from apex_membership($1,$2,$3)`, identity.ID, org, cfg.TradingMode).Scan(&a.OrgID, &a.Role, &a.ClientID)
+	err = db.Pool.QueryRow(ctx, `select organization_id::text,role_name,coalesce(client_id::text,'') from apex_membership($1,$2,$3)`, identity.ID, org, string(cfg.GetTradingMode())).Scan(&a.OrgID, &a.Role, &a.ClientID)
 	if err != nil || a.Role == "client" && a.ClientID == "" {
 		return nil, denied
 	}

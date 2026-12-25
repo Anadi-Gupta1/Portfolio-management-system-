@@ -36,6 +36,19 @@ export function useTradingWebSocket() {
             } else if (msg.type === 'MASTER_EVENT_DETECTED' || msg.type === 'MASTER_CONNECTION_UPDATED') {
               queryClient.invalidateQueries({ queryKey: ['master-connection'] });
               queryClient.invalidateQueries({ queryKey: ['master-events'] });
+            } else if (msg.type === 'TRADING_MODE_CHANGED') {
+              const nextMode = msg.payload?.trading_mode;
+              if (nextMode === 'DEMO' || nextMode === 'PAPER' || nextMode === 'LIVE') {
+                useAppStore.getState().setTradingMode(nextMode);
+              }
+              queryClient.invalidateQueries({ queryKey: ['dashboard'] });
+              queryClient.invalidateQueries({ queryKey: ['exchanges'] });
+              queryClient.invalidateQueries({ queryKey: ['admin-trading-mode'] });
+              addToast({
+                title: `Trading Mode: ${nextMode}`,
+                description: nextMode === 'LIVE' ? 'Real-money exchange adapters are now active.' : 'Switched to simulated paper adapters.',
+                variant: nextMode === 'LIVE' ? 'error' : 'warning',
+              });
             } else if (msg.type === 'EMERGENCY_STOP') {
               queryClient.invalidateQueries({ queryKey: ['dashboard'] });
               addToast({

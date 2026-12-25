@@ -111,7 +111,7 @@ func NewRouter(
 					"role":         claims.Role,
 					"org_id":       claims.OrgID,
 					"client_id":    claims.ClientID,
-					"trading_mode": cfg.TradingMode,
+					"trading_mode": cfg.GetTradingMode(),
 				},
 			})
 		})
@@ -119,6 +119,7 @@ func NewRouter(
 		protected := v1.Group("")
 		protected.Use(middleware.Auth(cfg, db))
 		{
+			registerAdminControls(protected, cfg, db, registry, hub)
 			protected.GET("/auth/me", func(c *gin.Context) {
 				response.OK(c, "Session active", gin.H{
 					"user_id":      c.GetString(middleware.ContextUserIDKey),
@@ -126,7 +127,7 @@ func NewRouter(
 					"role":         c.GetString(middleware.ContextRoleKey),
 					"client_id":    c.GetString(middleware.ContextClientIDKey),
 					"email":        c.GetString(middleware.ContextEmailKey),
-					"trading_mode": cfg.TradingMode,
+					"trading_mode": cfg.GetTradingMode(),
 				})
 			})
 
@@ -156,7 +157,7 @@ func NewRouter(
 				}
 
 				response.OK(c, "Dashboard metrics", gin.H{
-					"trading_mode":          cfg.TradingMode,
+					"trading_mode":          cfg.GetTradingMode(),
 					"global_emergency_stop": tradingSvc.IsOrgEmergencyStop(orgID),
 					"total_accounts":        len(accts),
 					"active_accounts":       activeCount,
@@ -260,7 +261,7 @@ func NewRouter(
 						"docs_url":       "https://docs.sharkexchange.in/",
 					},
 					{
-						"code": "delta_india", "name": "Delta Exchange India", "adapter_status": "FUTURES_CLIENT", "is_enabled": cfg.TradingMode != config.ModeLive || cfg.DeltaIndiaLiveEnabled, "is_paused": registry.IsPaused("delta_india"), "docs_url": "https://docs.delta.exchange/",
+						"code": "delta_india", "name": "Delta Exchange India", "adapter_status": "FUTURES_CLIENT", "is_enabled": cfg.GetTradingMode() != config.ModeLive || cfg.IsDeltaIndiaLiveEnabled(), "is_paused": registry.IsPaused("delta_india"), "docs_url": "https://docs.delta.exchange/",
 					},
 					{
 						"code":           "binance",
@@ -306,7 +307,7 @@ func NewRouter(
 				response.OK(c, "Master exchange connection status", tradingSvc.GetMasterStatus(c.GetString(middleware.ContextOrgIDKey)))
 			})
 
-			protected.POST("/master/connection", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+			protected.POST("/master/connection", middleware.RequireRole("master_trader"), func(c *gin.Context) {
 				var req trading.ConnectMasterRequest
 				if err := c.ShouldBindJSON(&req); err != nil {
 					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "SharkExchange API key and secret are required")
@@ -340,7 +341,7 @@ func NewRouter(
 				response.OK(c, "Master SharkExchange API connection verified", st)
 			})
 
-			protected.POST("/master/connection/revoke", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+			protected.POST("/master/connection/revoke", middleware.RequireRole("master_trader"), func(c *gin.Context) {
 				st, err := tradingSvc.RevokeMasterExchange(
 					c.Request.Context(),
 					c.GetString(middleware.ContextOrgIDKey),
@@ -354,7 +355,7 @@ func NewRouter(
 				response.OK(c, "Master SharkExchange API revoked and listener stopped", st)
 			})
 
-			protected.POST("/master/automation", middleware.RequireRole("master_trader", "platform_admin"), func(c *gin.Context) {
+			protected.POST("/master/automation", middleware.RequireRole("master_trader"), func(c *gin.Context) {
 				var req struct {
 					AutoCopyEnabled   bool                       `json:"auto_copy_enabled"`
 					ReplicationPolicy listener.ReplicationPolicy `json:"replication_policy"`
@@ -433,6 +434,11 @@ func NewRouter(
 					response.Error(c, http.StatusBadRequest, "VALIDATION_ERROR", "Reason is required")
 					return
 				}
+				// Restricted admins (platform_admin) may activate the brake, but only master_trader can clear it.
+				if !req.Active && c.GetString(middleware.ContextRoleKey) != "master_trader" {
+					response.Error(c, http.StatusForbidden, "MASTER_ONLY", "Only the master admin can release a global emergency stop")
+					return
+				}
 				if err := tradingSvc.SetGlobalEmergencyStop(
 					c.GetString(middleware.ContextOrgIDKey),
 					c.GetString(middleware.ContextUserIDKey),
@@ -462,7 +468,7 @@ func NewRouter(
 					response.Error(c, 400, "INVALID_GROUP", "Unknown grouping or period")
 					return
 				}
-				data, err := repository.GroupedReport(c.Request.Context(), db, c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey), c.GetString(middleware.ContextClientIDKey), string(cfg.TradingMode), from, to, options)
+				data, err := repository.GroupedReport(c.Request.Context(), db, c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey), c.GetString(middleware.ContextClientIDKey), string(cfg.GetTradingMode()), from, to, options)
 				if err != nil {
 					response.Error(c, 503, "REPORT_FAILED", "Cannot load confirmation history")
 					return
@@ -526,7 +532,7 @@ func NewRouter(
 					items = notifSvc.List(org)
 				}
 				if db != nil {
-					history, err := notifications.DailyHistory(c.Request.Context(), db, org, user, role, string(cfg.TradingMode))
+					history, err := notifications.DailyHistory(c.Request.Context(), db, org, user, role, string(cfg.GetTradingMode()))
 					if err != nil {
 						response.Error(c, 503, "HISTORY_FAILED", "Delivery history unavailable")
 						return

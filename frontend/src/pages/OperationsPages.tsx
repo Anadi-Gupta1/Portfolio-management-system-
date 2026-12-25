@@ -1,4 +1,5 @@
 import { ConfirmationReport } from '@/components/reports/ConfirmationReport';
+import { MasterAdminControls } from '@/components/settings/MasterAdminControls';
 import {apiRequest} from '@/lib/api';
 import React, { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
@@ -222,13 +223,14 @@ export const AuditLogsPage: React.FC = () => {
 };
 
 export const SettingsPage: React.FC = () => {
-  const { theme, setTheme, user } = useAppStore();
+  const { theme, setTheme, user, accessToken } = useAppStore();
+  const isDemoToken = accessToken?.startsWith('demo-local-token-');
 
   return (
     <div className="space-y-6">
       <div>
         <h1 className="text-xl font-bold tracking-tight">Platform Settings</h1>
-        <p className="text-xs text-muted-foreground">Appearance, timezone, profile, and session security</p>
+        <p className="text-xs text-muted-foreground">Appearance, timezone, trading mode, role access, and session security</p>
       </div>
 
       <div className="grid gap-4 md:grid-cols-2">
@@ -254,12 +256,24 @@ export const SettingsPage: React.FC = () => {
           <CardHeader><CardTitle>Active Session</CardTitle></CardHeader>
           <CardContent className="space-y-1.5 text-xs">
             <div className="flex justify-between"><span className="text-muted-foreground">Email</span><span>{user?.email}</span></div>
-            <div className="flex justify-between"><span className="text-muted-foreground">Role</span><span>{user?.role}</span></div>
-            <div className="flex justify-between"><span className="text-muted-foreground">Trading Mode</span><Badge>{user?.trading_mode}</Badge></div>
+            <div className="flex justify-between"><span className="text-muted-foreground">Role</span><span>{user?.role === 'master_trader' ? 'Master Admin (Full Access)' : user?.role === 'platform_admin' ? 'Restricted Admin' : 'Client'}</span></div>
+            <div className="flex justify-between"><span className="text-muted-foreground">Trading Mode</span><Badge variant={user?.trading_mode === 'LIVE' ? 'destructive' : user?.trading_mode === 'PAPER' ? 'warning' : 'default'}>{user?.trading_mode}</Badge></div>
             <div className="flex justify-between"><span className="text-muted-foreground">Report Timezone</span><span>Asia/Kolkata</span></div>
           </CardContent>
         </Card>
       </div>
+
+      {!isDemoToken && user?.role === 'master_trader' && <MasterAdminControls />}
+
+      {user?.role === 'platform_admin' && (
+        <Card className="border-amber-500/40">
+          <CardHeader><CardTitle>Restricted Admin Access</CardTitle></CardHeader>
+          <CardContent className="space-y-2 text-xs text-muted-foreground">
+            <p>Your account has <strong>Restricted Admin (platform_admin)</strong> permissions. You can monitor operations, add clients, pause exchanges, view audit logs, and activate the Emergency Stop.</p>
+            <p>Dangerous actions are blocked server-side and reserved exclusively for <strong>Master Admin (master_trader)</strong>: switching PAPER ↔ LIVE trading mode, managing Master Exchange API keys, approving Delta live key fingerprints, releasing Emergency Stop, and managing team roles.</p>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 };

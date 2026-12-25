@@ -55,29 +55,28 @@ func main() {
 		encryptor = enc
 	}
 
-	if cfg.TradingMode == config.ModeLive && (db == nil || encryptor == nil || cfg.AuthURL == "" || cfg.AuthKey == "") {
+	if db != nil {
+		var dbMode string
+		var dbLive bool
+		if qErr := db.Pool.QueryRow(ctx, `SELECT trading_mode, live_trading_enabled FROM public.organizations WHERE slug = 'apexsync' LIMIT 1`).Scan(&dbMode, &dbLive); qErr == nil {
+			switch config.TradingMode(dbMode) {
+			case config.ModeLive:
+				if dbLive && encryptor != nil && cfg.AuthURL != "" && cfg.AuthKey != "" {
+					deltaLive := cfg.DeltaIndiaApprovalFile != ""
+					cfg.SetTradingMode(config.ModeLive, true, deltaLive)
+				}
+			case config.ModePaper:
+				cfg.SetTradingMode(config.ModePaper, false, false)
+			}
+		}
+	}
+
+	if cfg.GetTradingMode() == config.ModeLive && (db == nil || encryptor == nil || cfg.AuthURL == "" || cfg.AuthKey == "") {
 		logger.Error("live_dependencies_unavailable")
 		os.Exit(1)
 	}
 	registry := exchanges.NewRegistry()
-	if cfg.TradingMode == config.ModeLive && cfg.LiveTradingEnabled {
-		registry.Register(exchanges.NewSharkAdapter(cfg.SharkBaseURL, cfg.SharkTimeout))
-		registry.Register(exchanges.NewBinanceAdapter(cfg.BinanceBaseURL, cfg.BinanceTimeout))
-		registry.Register(exchanges.NewBybitAdapter(cfg.BybitBaseURL, cfg.BybitTimeout))
-		if cfg.DeltaIndiaLiveEnabled {
-			registry.Register(exchanges.NewDeltaLiveAdapter(8*time.Second, cfg.DeltaIndiaApprovalFile))
-		} else {
-			registry.Register(exchanges.NewDeltaIndiaAdapter(8 * time.Second))
-		}
-		registry.Register(exchanges.NewOKXAdapter(cfg.OKXBaseURL, cfg.OKXTimeout))
-	} else {
-		// DEMO and PAPER modes strictly use isolated mock/paper adapters — never live credentials
-		registry.Register(exchanges.NewMockAdapter("shark", "Shark Exchange ("+string(cfg.TradingMode)+")"))
-		registry.Register(exchanges.NewMockAdapter("binance", "Binance ("+string(cfg.TradingMode)+")"))
-		registry.Register(exchanges.NewMockAdapter("bybit", "Bybit ("+string(cfg.TradingMode)+")"))
-		registry.Register(exchanges.NewMockAdapter(exchanges.DeltaIndia, "Delta Exchange India (simulated)"))
-		registry.Register(exchanges.NewMockAdapter("okx", "OKX ("+string(cfg.TradingMode)+")"))
-	}
+	api.RegisterModeAdapters(registry, cfg)
 
 	hub := websocket.NewHub(cfg, logger)
 	notifSvc := notifications.NewService(logger)

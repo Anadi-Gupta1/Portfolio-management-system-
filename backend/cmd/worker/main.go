@@ -52,15 +52,20 @@ func main() {
 					logger.Warn("reconciliation_db_unavailable")
 					continue
 				}
+				activeMode := string(cfg.GetTradingMode())
+				var dbMode string
+				if qErr := db.Pool.QueryRow(ctx, `SELECT trading_mode FROM public.organizations WHERE slug = 'apexsync' LIMIT 1`).Scan(&dbMode); qErr == nil && (dbMode == "PAPER" || dbMode == "LIVE" || dbMode == "DEMO") {
+					activeMode = dbMode
+				}
 				now := time.Now().UTC()
 				if day := now.Format("2006-01-02"); day != scheduled {
-					if err := notifications.Schedule(ctx, db, string(cfg.TradingMode), now); err != nil {
+					if err := notifications.Schedule(ctx, db, activeMode, now); err != nil {
 						logger.Warn("report_schedule_failed")
 					} else {
 						scheduled = day
 					}
 				}
-				if err := notifications.DeliverOne(ctx, db, string(cfg.TradingMode)); err != nil {
+				if err := notifications.DeliverOne(ctx, db, activeMode); err != nil {
 					logger.Warn("report_delivery_state_error")
 				}
 			}

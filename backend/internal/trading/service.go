@@ -243,7 +243,7 @@ func NewService(
 	)
 	s.pool.SetAttemptRecorder(s.recordExecutionAttempt)
 
-	if cfg.TradingMode == config.ModeDemo {
+	if cfg.GetTradingMode() == config.ModeDemo {
 		s.seedDemoAccounts()
 	}
 	return s
@@ -293,7 +293,7 @@ func (s *Service) RestoreFromDatabase(ctx context.Context) error {
 	if s.repo == nil || !s.repo.IsAvailable() {
 		return nil
 	}
-	activeMasters, err := s.repo.ListActiveMasterConnections(ctx, string(s.cfg.TradingMode))
+	activeMasters, err := s.repo.ListActiveMasterConnections(ctx, string(s.cfg.GetTradingMode()))
 	if err != nil {
 		return fmt.Errorf("list active master connections: %w", err)
 	}
@@ -352,7 +352,7 @@ func (s *Service) RestoreFromDatabase(ctx context.Context) error {
 			s.mu.Unlock()
 		}
 
-		books, err := s.repo.LatestBooks(ctx, m.OrganizationID, m.MasterUserID, string(s.cfg.TradingMode))
+		books, err := s.repo.LatestBooks(ctx, m.OrganizationID, m.MasterUserID, string(s.cfg.GetTradingMode()))
 		if err != nil {
 			return fmt.Errorf("restore confirmed books: %w", err)
 		}
@@ -426,7 +426,7 @@ func (s *Service) recoverPendingMasterEvents(ctx context.Context) {
 	if s.repo == nil || !s.repo.IsAvailable() {
 		return
 	}
-	pending, err := s.repo.ListPendingMasterEventsForRecovery(ctx, string(s.cfg.TradingMode))
+	pending, err := s.repo.ListPendingMasterEventsForRecovery(ctx, string(s.cfg.GetTradingMode()))
 	if err != nil {
 		s.logger.Warn("recover_pending_master_events_failed", "error", err)
 		return
@@ -448,7 +448,7 @@ type ConnectMasterRequest struct {
 // official SharkExchange read-only API, encrypts & persists them separately from client
 // credentials, and starts the private Socket.IO + REST Master Trade Listener.
 func (s *Service) ConnectMasterExchange(ctx context.Context, orgID, userID, role string, req ConnectMasterRequest) (*MasterConnectionState, error) {
-	if s.cfg.TradingMode == config.ModeDemo {
+	if s.cfg.GetTradingMode() == config.ModeDemo {
 		return nil, fmt.Errorf("demo does not connect exchange accounts")
 	}
 	if orgID == "" || userID == "" {
@@ -1053,7 +1053,7 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 // VerifyClientPermissions records an explicit, auditable operator verification of a client's
 // exchange trading and withdrawal-restriction permissions when the exchange API does not expose them.
 func (s *Service) VerifyClientPermissions(ctx context.Context, orgID, actorUserID, actorRole, accountID, permStatus string, withdrawalDisabled bool) (*ClientAccount, error) {
-	if s.cfg.TradingMode == config.ModeLive || s.repo != nil && s.repo.IsAvailable() {
+	if s.cfg.GetTradingMode() == config.ModeLive || s.repo != nil && s.repo.IsAvailable() {
 		return nil, fmt.Errorf("live permission evidence must come from the exchange")
 	}
 	if actorRole != "master_trader" && actorRole != "platform_admin" {
@@ -1161,7 +1161,7 @@ func (s *Service) runDurableJobRecoveryLoop(ctx context.Context) {
 	ticker := time.NewTicker(time.Second)
 	defer ticker.Stop()
 	workerID := "worker-" + uuid.NewString()
-	mode := string(s.cfg.TradingMode)
+	mode := string(s.cfg.GetTradingMode())
 	s.wake()
 	for {
 		select {
@@ -1213,7 +1213,7 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 	}
 	var creds exchanges.Credentials
 	var protection *exchanges.DeltaProtection
-	if j.ExchangeCode == exchanges.DeltaIndia && s.cfg.TradingMode == config.ModeLive {
+	if j.ExchangeCode == exchanges.DeltaIndia && s.cfg.GetTradingMode() == config.ModeLive {
 		protection = &exchanges.DeltaProtection{}
 	}
 	ok := s.pool.Enqueue(execution.Job{
@@ -1228,10 +1228,10 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 			return creds, nil
 		},
 		BeforeSubmit: func(ctx context.Context) error {
-			if (protection != nil && !s.cfg.DeltaIndiaLiveEnabled) || s.registry.IsPaused(j.ExchangeCode) || s.IsOrgEmergencyStop(j.OrganizationID) || (s.cfg.TradingMode == config.ModeLive && !s.cfg.LiveTradingEnabled) {
+			if (protection != nil && !s.cfg.IsDeltaIndiaLiveEnabled()) || s.registry.IsPaused(j.ExchangeCode) || s.IsOrgEmergencyStop(j.OrganizationID) || (s.cfg.GetTradingMode() == config.ModeLive && !s.cfg.IsLiveTradingEnabled()) {
 				return fmt.Errorf("stopped")
 			}
-			if s.cfg.TradingMode == config.ModeLive {
+			if s.cfg.GetTradingMode() == config.ModeLive {
 				adapter, err := s.registry.Get(j.ExchangeCode)
 				if err != nil {
 					return err
@@ -1265,7 +1265,7 @@ func (s *Service) enqueueClaimedJob(ctx context.Context, j repository.ClaimedExe
 					j.DeltaPrice = protection.Price
 				}
 			}
-			return s.repo.BeginSubmission(ctx, j, owner, string(s.cfg.TradingMode), j.CredentialRevision)
+			return s.repo.BeginSubmission(ctx, j, owner, string(s.cfg.GetTradingMode()), j.CredentialRevision)
 		},
 		PreviousQty: j.PreviousQty, PreviousAvg: j.PreviousAvg, PreviousFee: j.PreviousFee, ID: j.ID,
 		OrganizationID:  j.OrganizationID,
@@ -1421,7 +1421,7 @@ func (s *Service) propagateMasterCancellation(ctx context.Context, orgID, master
 		}
 
 		exchOrdID := tgt.ExchangeOrderID
-		deltaLive := tgt.ExchangeCode == exchanges.DeltaIndia && s.cfg.TradingMode == config.ModeLive
+		deltaLive := tgt.ExchangeCode == exchanges.DeltaIndia && s.cfg.GetTradingMode() == config.ModeLive
 		if (exchOrdID == "" || deltaLive) && tgt.ClientOrderID != "" {
 			stResp, stErr := adapter.GetOrderStatus(ctx, creds, tgt.Symbol, exchOrdID, tgt.ClientOrderID)
 			if stErr != nil {
@@ -1601,7 +1601,7 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 	cmdResp := &MasterCommandResponse{
 		MasterTradeID: masterID,
 		Status:        "DISPATCHED",
-		TradingMode:   s.cfg.TradingMode,
+		TradingMode:   s.cfg.GetTradingMode(),
 		Jobs:          make([]execution.JobResult, 0, len(accts)),
 		CreatedAt:     time.Now().UTC(),
 	}
@@ -1613,7 +1613,7 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 		case exchanges.DeltaIndia:
 			// The worker checks the actual Delta quote against the durable Shark event.
 			symbol, ok := exchanges.DeltaTarget(target.Symbol, req.MarketType)
-			if !ok || (s.cfg.TradingMode == config.ModeLive && !s.cfg.DeltaIndiaLiveEnabled) {
+			if !ok || (s.cfg.GetTradingMode() == config.ModeLive && !s.cfg.IsDeltaIndiaLiveEnabled()) {
 				s.recordAudit(orgID, userID, role, "RISK_BLOCKED", "client_account", acct.ID, "Delta India disabled or unsupported futures contract")
 				cmdResp.IneligibleCount++
 				continue
@@ -1669,7 +1669,7 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 		}
 
 		// The durable worker resolves credentials only after claiming a job.
-		if s.cfg.TradingMode == config.ModeLive && (s.repo == nil || !s.repo.IsAvailable()) {
+		if s.cfg.GetTradingMode() == config.ModeLive && (s.repo == nil || !s.repo.IsAvailable()) {
 			cmdResp.IneligibleCount++
 			continue
 		}
@@ -1712,7 +1712,7 @@ func (s *Service) dispatchCopyExecution(ctx context.Context, orgID, userID, role
 			})
 		}
 		authMasterID, authJobs, err := s.repo.PersistCopyCommandAndJobs(
-			ctx, orgID, userID, role, masterID, req.IdempotencyKey, string(s.cfg.TradingMode),
+			ctx, orgID, userID, role, masterID, req.IdempotencyKey, string(s.cfg.GetTradingMode()),
 			req.ExchangeCode, req.MarketType, req.Symbol, req.Side, req.OrderType,
 			req.Quantity, req.LimitPrice, req.StrategyGroupID, persistJobs,
 		)

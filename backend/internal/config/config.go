@@ -5,6 +5,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -17,6 +18,8 @@ const (
 )
 
 type Config struct {
+	mu sync.RWMutex
+
 	AppEnv                 string
 	Port                   string
 	LogLevel               string
@@ -111,6 +114,32 @@ func Load() (*Config, error) {
 		return nil, fmt.Errorf("DELTA_INDIA_APPROVAL_FILE required for live Delta clients")
 	}
 	return cfg, nil
+}
+
+func (c *Config) GetTradingMode() TradingMode {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.TradingMode
+}
+
+func (c *Config) IsLiveTradingEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.LiveTradingEnabled
+}
+
+func (c *Config) IsDeltaIndiaLiveEnabled() bool {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+	return c.DeltaIndiaLiveEnabled
+}
+
+func (c *Config) SetTradingMode(mode TradingMode, live, deltaLive bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.TradingMode = mode
+	c.LiveTradingEnabled = live
+	c.DeltaIndiaLiveEnabled = deltaLive
 }
 
 func getEnv(key, fallback string) string {
