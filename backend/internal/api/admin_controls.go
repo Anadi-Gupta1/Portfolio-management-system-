@@ -146,14 +146,14 @@ func registerAdminControls(protected *gin.RouterGroup, cfg *config.Config, db *d
 			}
 		}
 		response.OK(c, "Trading mode status", gin.H{
-			"trading_mode":                  cfg.GetTradingMode(),
-			"live_trading_enabled":          cfg.IsLiveTradingEnabled(),
-			"delta_india_live_enabled":      cfg.IsDeltaIndiaLiveEnabled(),
-			"delta_approval_file_ready":     cfg.DeltaIndiaApprovalFile != "",
-			"active_delta_approved_keys":    activeKeys,
-			"encryption_key_configured":     cfg.CredentialMasterKeyB64 != "",
-			"supabase_auth_configured":      cfg.AuthURL != "" && cfg.AuthKey != "",
-			"database_connected":            db != nil,
+			"trading_mode":               cfg.GetTradingMode(),
+			"live_trading_enabled":       cfg.IsLiveTradingEnabled(),
+			"delta_india_live_enabled":   cfg.IsDeltaIndiaLiveEnabled(),
+			"delta_approval_file_ready":  cfg.DeltaIndiaApprovalFile != "",
+			"active_delta_approved_keys": activeKeys,
+			"encryption_key_configured":  cfg.CredentialMasterKeyB64 != "",
+			"supabase_auth_configured":   cfg.AuthURL != "" && cfg.AuthKey != "",
+			"database_connected":         db != nil,
 		})
 	})
 
