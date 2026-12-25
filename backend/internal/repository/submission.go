@@ -34,8 +34,8 @@ func (r *PostgresRepository) BeginSubmission(ctx context.Context, j ClaimedExecu
    AND abs($9::numeric-coalesce(nullif(m.avg_fill_price,0),m.limit_price))*100
     <=r.max_price_deviation_pct*coalesce(nullif(m.avg_fill_price,0),m.limit_price))))
    AND j.client_account_id=$8 AND j.status='CLAIMED'
-   AND EXISTS(SELECT FROM organization_members om JOIN profiles pr ON pr.id=om.user_id AND pr.is_active JOIN roles role ON role.id=om.role_id
-    WHERE om.organization_id=o.id AND om.user_id=c.user_id AND om.is_active AND role.name='client')
+   AND (c.user_id IS NULL OR EXISTS(SELECT FROM organization_members om JOIN profiles pr ON pr.id=om.user_id AND pr.is_active JOIN roles role ON role.id=om.role_id
+    WHERE om.organization_id=o.id AND om.user_id=c.user_id AND om.is_active AND role.name='client'))
    AND EXISTS(SELECT FROM organization_members om JOIN profiles pr ON pr.id=om.user_id AND pr.is_active JOIN roles role ON role.id=om.role_id
     WHERE om.organization_id=o.id AND om.user_id=$7 AND om.is_active AND role.name IN ('master_trader','platform_admin'))
    AND (NOT j.reduce_only OR (
@@ -45,7 +45,9 @@ func (r *PostgresRepository) BeginSubmission(ctx context.Context, j ClaimedExecu
     AND j.lease_expires_at=$3 AND j.lease_expires_at>clock_timestamp() AND j.attempt_count=$4
    AND o.trading_mode=$5 AND j.trading_mode=$5 AND NOT o.global_emergency_stop
    AND (j.trading_mode<>'LIVE' OR o.live_trading_enabled)
-   AND k.is_active AND k.revoked_at IS NULL AND k.created_by=c.user_id AND k.key_version=$6
+   AND k.is_active AND k.revoked_at IS NULL AND k.key_version=$6
+   AND (k.created_by=c.user_id OR EXISTS(SELECT FROM organization_members om JOIN profiles pr ON pr.id=om.user_id AND pr.is_active JOIN roles role ON role.id=om.role_id
+    WHERE om.organization_id=o.id AND om.user_id=k.created_by AND om.is_active AND role.name='master_trader'))
    AND j.credential_revision=k.key_version AND x.verified_revision=k.key_version
    AND x.balance_available AND x.connection_status='CONNECTED' AND x.withdrawal_disabled_verified AND x.api_permission_status='READ_TRADE'
    AND x.last_successful_sync_at BETWEEN now()-interval '90 seconds' AND now()

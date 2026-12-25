@@ -950,8 +950,8 @@ type ConnectAPIRequest struct {
 // exchange adapter, rejects keys with withdrawal permissions enabled, encrypts via AES-256-GCM,
 // and only then marks the account CONNECTED.
 func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, actorRole, accountID string, req ConnectAPIRequest) (*ClientAccount, error) {
-	if req.Rotate && (actorRole != "client" || s.repo == nil || !s.repo.IsAvailable()) {
-		return nil, fmt.Errorf("rotation requires a client owner and persistent storage")
+	if req.Rotate && ((actorRole != "client" && actorRole != "master_trader") || s.repo == nil || !s.repo.IsAvailable()) {
+		return nil, fmt.Errorf("rotation requires a master admin or client owner and persistent storage")
 	}
 	s.mu.RLock()
 	acct, ok := s.accounts[accountID]
@@ -1047,6 +1047,36 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 
 	s.recordAudit(orgID, actorUserID, actorRole, "API_CONNECTED_AND_ENCRYPTED", "client_account", accountID,
 		fmt.Sprintf("exchange=%s masked=%s perm=%s wd_disabled=%v", acct.ExchangeCode, masked, permStatus, withdrawalDisabled))
+	return &snapshot, nil
+}
+
+// ApproveClientPermissions allows Master Admin to attest READ_TRADE + withdrawals disabled
+// on an already-saved encrypted client credential version (admin-operated workflow).
+func (s *Service) ApproveClientPermissions(ctx context.Context, orgID, actorUserID, actorRole, accountID string) (*ClientAccount, error) {
+	if actorRole != "master_trader" {
+		return nil, fmt.Errorf("master_trader role required")
+	}
+	s.mu.RLock()
+	acct, ok := s.accounts[accountID]
+	s.mu.RUnlock()
+	if !ok || acct.OrganizationID != orgID {
+		return nil, fmt.Errorf("account not found")
+	}
+	if s.repo != nil && s.repo.IsAvailable() {
+		if err := s.repo.ApproveClientKeyPermissions(ctx, orgID, actorUserID, actorRole, accountID); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	acct.ConnectionStatus = "CONNECTED"
+	acct.PermissionStatus = "READ_TRADE"
+	acct.WithdrawalDisabled = true
+	acct.BalanceAvailable = true
+	acct.LastSyncAt = time.Now().UTC()
+	snapshot := *acct
+	s.mu.Unlock()
+	s.recordAudit(orgID, actorUserID, actorRole, "OPERATOR_PERMISSIONS_APPROVED", "client_account", accountID,
+		fmt.Sprintf("exchange=%s master_admin_attested READ_TRADE and withdrawals_disabled", acct.ExchangeCode))
 	return &snapshot, nil
 }
 

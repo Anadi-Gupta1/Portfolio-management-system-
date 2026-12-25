@@ -49,6 +49,19 @@ export const ClientsPage: React.FC = () => {
   const [creds, setCreds] = useState({ api_key: '', api_secret: '', passphrase: '' });
 
   const [refreshing, setRefreshing] = useState('');
+  const [approving, setApproving] = useState('');
+  const approve = async (id: string) => {
+    setApproving(id);
+    try {
+      await tradingApi.approvePermissions(id);
+      await queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      addToast({ title: 'API Permissions Approved', description: 'Marked READ_TRADE with withdrawals disabled by Master Admin.', variant: 'success' });
+    } catch (err) {
+      addToast({ title: 'Approval failed', description: err instanceof Error ? err.message : 'Unable to approve key permissions.', variant: 'error' });
+    } finally {
+      setApproving('');
+    }
+  };
   const refresh = async (id: string) => {
     setRefreshing(id);
     try {
@@ -219,14 +232,20 @@ export const ClientsPage: React.FC = () => {
       return;
     }
     try {
-      await tradingApi.createClient({ ...newClient, account_label: label });
-      queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      const created = await tradingApi.createClient({ ...newClient, account_label: label });
+      await queryClient.invalidateQueries({ queryKey: ['accounts'] });
       setAddOpen(false);
-      addToast({
-        title: 'Client created',
-        description: 'The client can sign in and connect their own exchange account.',
-        variant: 'default',
-      });
+      if (user?.role === 'master_trader' || user?.role === 'client') {
+        setCreds({ api_key: '', api_secret: '', passphrase: '' });
+        setConnectError(null);
+        setConnectTarget(created);
+      } else {
+        addToast({
+          title: 'Client created',
+          description: 'Master Admin or the client owner can now connect the exchange API key.',
+          variant: 'default',
+        });
+      }
     } catch (err) {
       addToast({
         title: 'Failed to create client',
@@ -331,7 +350,7 @@ export const ClientsPage: React.FC = () => {
                 <th className="py-2.5 pr-4 font-medium">Exchange</th>
                 <th className="py-2.5 pr-4 font-medium">Connection</th>
                 <th className="py-2.5 pr-4 font-medium">
-                  {user?.role === 'client' ? 'Copy consent' : 'Operator pause'}
+                  {user?.role === 'client' ? 'Copy consent' : user?.role === 'master_trader' ? 'Auto Copy' : 'Operator pause'}
                 </th>
                 <th className="py-2.5 pr-4 font-medium">Available Balance</th>
                 <th className="py-2.5 pr-4 font-medium">Daily P&L</th>
@@ -368,25 +387,29 @@ export const ClientsPage: React.FC = () => {
                           ? a.automated_trading_enabled
                           : user?.role === 'client'
                             ? !!a.consent_granted
-                            : !!a.operator_paused
+                            : user?.role === 'master_trader'
+                              ? !!(a.consent_granted && !a.operator_paused)
+                              : !!a.operator_paused
                       }
                       onCheckedChange={(val) =>
-                        handleToggleAuto(a, !isDemoToken && user?.role !== 'client' ? !val : val)
+                        handleToggleAuto(a, !isDemoToken && user?.role === 'platform_admin' ? !val : val)
                       }
-                      ariaLabel={`${user?.role === 'client' ? 'Copy consent' : 'Operator pause'} for ${a.client_name}`}
+                      ariaLabel={`${user?.role === 'client' ? 'Copy consent' : user?.role === 'master_trader' ? 'Auto copy' : 'Operator pause'} for ${a.client_name}`}
                     />
                     {!isDemoToken && (
                       <div className="mt-1 text-[11px] text-muted-foreground">
-                        {!a.consent_granted
-                          ? 'Awaiting consent'
-                          : a.operator_paused
-                            ? 'Paused by operator'
-                            : a.sync_state !== 'SYNCED' ||
-                                !a.withdrawal_disabled ||
-                                a.permission_status !== 'READ_TRADE' ||
-                                !a.balance_available
-                              ? 'Readiness unverified'
-                              : 'Authorized'}
+                        {!a.api_key_masked || a.connection_status === 'REVOKED'
+                          ? 'Awaiting API key'
+                          : !a.consent_granted
+                            ? 'Paused (turn on to copy)'
+                            : a.operator_paused
+                              ? 'Paused by operator'
+                              : a.sync_state !== 'SYNCED' ||
+                                  !a.withdrawal_disabled ||
+                                  a.permission_status !== 'READ_TRADE' ||
+                                  !a.balance_available
+                                ? 'Needs permission approval'
+                                : 'Ready to copy'}
                       </div>
                     )}
                   </td>
@@ -413,7 +436,7 @@ export const ClientsPage: React.FC = () => {
                         {refreshing === a.id ? 'Refreshing…' : 'Refresh'}
                       </Button>
                     )}
-                    {(user?.role === 'client' || isDemoToken) && (
+                    {(user?.role === 'client' || user?.role === 'master_trader' || isDemoToken) && (
                       <Button
                         size="sm"
                         variant="secondary"
@@ -427,6 +450,16 @@ export const ClientsPage: React.FC = () => {
                         {!isDemoToken && a.api_key_masked && a.connection_status !== 'REVOKED'
                           ? 'Rotate key'
                           : 'Connect API'}
+                      </Button>
+                    )}
+                    {!isDemoToken && user?.role === 'master_trader' && a.api_key_masked && a.connection_status !== 'REVOKED' && (a.permission_status !== 'READ_TRADE' || !a.withdrawal_disabled) && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        disabled={approving === a.id}
+                        onClick={() => approve(a.id)}
+                      >
+                        {approving === a.id ? 'Approving…' : 'Approve'}
                       </Button>
                     )}
                     <Button size="sm" variant="destructive" onClick={() => setRevokeTarget(a)}>
