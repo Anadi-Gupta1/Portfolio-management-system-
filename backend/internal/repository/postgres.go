@@ -324,7 +324,7 @@ func (r *PostgresRepository) SaveEncryptedCredentials(
 
 		var locked string
 		if err := tx.QueryRow(ctx, `SELECT a.id FROM client_accounts a JOIN clients c ON c.id=a.client_id AND c.organization_id=a.organization_id
- WHERE a.id=$1 AND a.organization_id=$2 AND a.exchange_id=$3 AND c.user_id=$4 AND c.status='ACTIVE' FOR UPDATE OF a`, accountID, orgID, exchangeID, actorUserID).Scan(&locked); err != nil {
+ WHERE a.id=$1 AND a.organization_id=$2 AND a.exchange_id=$3 AND ($5='master_trader' OR c.user_id=$4) AND c.status='ACTIVE' FOR UPDATE OF a`, accountID, orgID, exchangeID, actorUserID, actorRole).Scan(&locked); err != nil {
 			return err
 		}
 		if rotateOnly {

@@ -950,8 +950,8 @@ type ConnectAPIRequest struct {
 // exchange adapter, rejects keys with withdrawal permissions enabled, encrypts via AES-256-GCM,
 // and only then marks the account CONNECTED.
 func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, actorRole, accountID string, req ConnectAPIRequest) (*ClientAccount, error) {
-	if req.Rotate && (actorRole != "client" || s.repo == nil || !s.repo.IsAvailable()) {
-		return nil, fmt.Errorf("rotation requires a client owner and persistent storage")
+	if req.Rotate && ((actorRole != "client" && actorRole != "master_trader") || s.repo == nil || !s.repo.IsAvailable()) {
+		return nil, fmt.Errorf("rotation requires a master admin or client owner and persistent storage")
 	}
 	s.mu.RLock()
 	acct, ok := s.accounts[accountID]

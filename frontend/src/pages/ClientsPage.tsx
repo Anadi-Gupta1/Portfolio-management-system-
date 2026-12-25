@@ -219,14 +219,20 @@ export const ClientsPage: React.FC = () => {
       return;
     }
     try {
-      await tradingApi.createClient({ ...newClient, account_label: label });
-      queryClient.invalidateQueries({ queryKey: ['accounts'] });
+      const created = await tradingApi.createClient({ ...newClient, account_label: label });
+      await queryClient.invalidateQueries({ queryKey: ['accounts'] });
       setAddOpen(false);
-      addToast({
-        title: 'Client created',
-        description: 'The client can sign in and connect their own exchange account.',
-        variant: 'default',
-      });
+      if (user?.role === 'master_trader' || user?.role === 'client') {
+        setCreds({ api_key: '', api_secret: '', passphrase: '' });
+        setConnectError(null);
+        setConnectTarget(created);
+      } else {
+        addToast({
+          title: 'Client created',
+          description: 'Master Admin or the client owner can now connect the exchange API key.',
+          variant: 'default',
+        });
+      }
     } catch (err) {
       addToast({
         title: 'Failed to create client',
@@ -413,7 +419,7 @@ export const ClientsPage: React.FC = () => {
                         {refreshing === a.id ? 'Refreshing…' : 'Refresh'}
                       </Button>
                     )}
-                    {(user?.role === 'client' || isDemoToken) && (
+                    {(user?.role === 'client' || user?.role === 'master_trader' || isDemoToken) && (
                       <Button
                         size="sm"
                         variant="secondary"

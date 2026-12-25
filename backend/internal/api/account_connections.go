@@ -12,12 +12,13 @@ import (
 )
 
 func registerAccountConnections(protected *gin.RouterGroup, cfg *config.Config, tradingSvc *trading.Service) {
-	protected.POST("/accounts/:id/test-delta", middleware.RequireRole("client"), func(c *gin.Context) {
-		if cfg.TradingMode == config.ModeDemo || c.GetString(middleware.ContextClientIDKey) == "" {
-			response.Error(c, 403, "OWNER_REQUIRED", "Sign in as the account owner")
+	protected.POST("/accounts/:id/test-delta", middleware.RequireRole("client", "master_trader"), func(c *gin.Context) {
+		role := c.GetString(middleware.ContextRoleKey)
+		if cfg.GetTradingMode() == config.ModeDemo || (role == "client" && c.GetString(middleware.ContextClientIDKey) == "") {
+			response.Error(c, 403, "OWNER_REQUIRED", "Sign in as the account owner or master admin")
 			return
 		}
-		for _, a := range tradingSvc.ListAccounts(c.GetString(middleware.ContextOrgIDKey), "client", c.GetString(middleware.ContextClientIDKey)) {
+		for _, a := range tradingSvc.ListAccounts(c.GetString(middleware.ContextOrgIDKey), role, c.GetString(middleware.ContextClientIDKey)) {
 			if a.ID != c.Param("id") || a.ExchangeCode != exchanges.DeltaIndia {
 				continue
 			}
@@ -40,16 +41,17 @@ func registerAccountConnections(protected *gin.RouterGroup, cfg *config.Config, 
 	connect := func(rotate bool) gin.HandlerFunc {
 		return func(c *gin.Context) {
 			if !middleware.LocalDemo(cfg) {
+				role := c.GetString(middleware.ContextRoleKey)
 				owned := false
-				if c.GetString(middleware.ContextRoleKey) == "client" {
-					for _, a := range tradingSvc.ListAccounts(c.GetString(middleware.ContextOrgIDKey), "client", c.GetString(middleware.ContextClientIDKey)) {
+				if role == "client" || role == "master_trader" {
+					for _, a := range tradingSvc.ListAccounts(c.GetString(middleware.ContextOrgIDKey), role, c.GetString(middleware.ContextClientIDKey)) {
 						if a.ID == c.Param("id") {
 							owned = true
 						}
 					}
 				}
 				if !owned {
-					response.Error(c, 403, "OWNER_REQUIRED", "Client owner required")
+					response.Error(c, 403, "OWNER_REQUIRED", "Master admin or client owner required")
 					return
 				}
 			}
@@ -78,7 +80,7 @@ func registerAccountConnections(protected *gin.RouterGroup, cfg *config.Config, 
 		}
 	}
 	protected.POST("/accounts/:id/connect", connect(false))
-	protected.POST("/accounts/:id/rotate-credentials", middleware.RequireRole("client"), connect(true))
+	protected.POST("/accounts/:id/rotate-credentials", middleware.RequireRole("client", "master_trader"), connect(true))
 	protected.POST("/accounts/:id/sync", func(c *gin.Context) {
 		if !tradingSvc.SyncAccountNow(c.Request.Context(), c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey), c.GetString(middleware.ContextClientIDKey), c.Param("id")) {
 			response.Error(c, 409, "SYNC_UNAVAILABLE", "Refresh unavailable. Check account access, connection and sync status.")
