@@ -73,7 +73,7 @@ func registerAccountConnections(protected *gin.RouterGroup, cfg *config.Config, 
 				req,
 			)
 			if err != nil {
-				response.Error(c, http.StatusBadRequest, "API_VALIDATION_FAILED", "Request could not be completed. Check account access and connection status.")
+				response.Error(c, http.StatusBadRequest, "API_VALIDATION_FAILED", err.Error())
 				return
 			}
 			response.OK(c, "Exchange credentials validated, encrypted, and connected", acct)
@@ -81,6 +81,20 @@ func registerAccountConnections(protected *gin.RouterGroup, cfg *config.Config, 
 	}
 	protected.POST("/accounts/:id/connect", connect(false))
 	protected.POST("/accounts/:id/rotate-credentials", middleware.RequireRole("client", "master_trader"), connect(true))
+	protected.POST("/accounts/:id/approve-permissions", middleware.RequireRole("master_trader"), func(c *gin.Context) {
+		acct, err := tradingSvc.ApproveClientPermissions(
+			c.Request.Context(),
+			c.GetString(middleware.ContextOrgIDKey),
+			c.GetString(middleware.ContextUserIDKey),
+			c.GetString(middleware.ContextRoleKey),
+			c.Param("id"),
+		)
+		if err != nil {
+			response.Error(c, http.StatusBadRequest, "APPROVE_FAILED", err.Error())
+			return
+		}
+		response.OK(c, "Client API permissions approved by Master Admin", acct)
+	})
 	protected.POST("/accounts/:id/sync", func(c *gin.Context) {
 		if !tradingSvc.SyncAccountNow(c.Request.Context(), c.GetString(middleware.ContextOrgIDKey), c.GetString(middleware.ContextUserIDKey), c.GetString(middleware.ContextRoleKey), c.GetString(middleware.ContextClientIDKey), c.Param("id")) {
 			response.Error(c, 409, "SYNC_UNAVAILABLE", "Refresh unavailable. Check account access, connection and sync status.")

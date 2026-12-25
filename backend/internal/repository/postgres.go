@@ -1366,9 +1366,9 @@ func (r *PostgresRepository) ChangeParticipation(ctx context.Context, org, user,
 	err := r.db.WithTenantTx(ctx, user, org, role, func(tx pgx.Tx) error {
 		return tx.QueryRow(ctx, `UPDATE account_permissions p SET
  operator_paused=case when $3='client' then operator_paused else not $4 end,
- automated_trading_enabled=case when $3='client' then $4 else automated_trading_enabled end,
- client_consent_granted_at=case when $3='client' and $4 then now() else client_consent_granted_at end,
- client_consent_revoked_at=case when $3<>'client' then client_consent_revoked_at when $4 then null else now() end,
+ automated_trading_enabled=case when $3 IN ('client','master_trader') then $4 else automated_trading_enabled end,
+ client_consent_granted_at=case when $3 IN ('client','master_trader') and $4 then coalesce(client_consent_granted_at, now()) else client_consent_granted_at end,
+ client_consent_revoked_at=case when $3 NOT IN ('client','master_trader') then client_consent_revoked_at when $4 then null else now() end,
  updated_by=$5 FROM client_accounts a JOIN clients c ON c.id=a.client_id AND c.organization_id=a.organization_id
  WHERE p.client_account_id=a.id AND a.id=$1 AND a.organization_id=$2
  AND (($3='client' AND c.user_id=$5) OR ($3 IN ('master_trader','platform_admin') AND app_is_org_operator(a.organization_id)))
@@ -1376,6 +1376,42 @@ func (r *PostgresRepository) ChangeParticipation(ctx context.Context, org, user,
  automated_trading_enabled AND client_consent_granted_at IS NOT NULL AND client_consent_revoked_at IS NULL,operator_paused`, id, org, role, enabled, user).Scan(&active, &consent, &paused)
 	})
 	return active, consent, paused, err
+}
+
+// ApproveClientKeyPermissions records explicit Master Admin attestation for an active
+// encrypted client credential version (trading enabled, withdrawals disabled).
+func (r *PostgresRepository) ApproveClientKeyPermissions(ctx context.Context, orgID, actorUserID, actorRole, accountID string) error {
+	if !r.IsAvailable() {
+		return fmt.Errorf("repository unavailable")
+	}
+	return r.db.WithTenantTx(ctx, actorUserID, orgID, actorRole, func(tx pgx.Tx) error {
+		var keyVer int
+		if err := tx.QueryRow(ctx,
+			`SELECT key_version FROM encrypted_exchange_credentials
+			 WHERE organization_id = $1 AND client_account_id = $2 AND is_active = TRUE AND revoked_at IS NULL
+			 ORDER BY key_version DESC LIMIT 1`,
+			orgID, accountID,
+		).Scan(&keyVer); err != nil {
+			return fmt.Errorf("no active encrypted credential found for this account")
+		}
+		tag, err := tx.Exec(ctx,
+			`UPDATE account_exchange_connections
+			 SET connection_status = 'CONNECTED',
+			     api_permission_status = 'READ_TRADE',
+			     withdrawal_disabled_verified = TRUE,
+			     balance_available = TRUE,
+			     verified_revision = $3,
+			     last_successful_sync_at = NOW(),
+			     last_error_code = NULL,
+			     last_error_message = NULL
+			 WHERE organization_id = $1 AND client_account_id = $2`,
+			orgID, accountID, keyVer,
+		)
+		if err != nil || tag.RowsAffected() != 1 {
+			return fmt.Errorf("could not update connection verification")
+		}
+		return nil
+	})
 }
 
 func binding(format int, purpose, org, account, owner, exchange string, revision int) []byte {

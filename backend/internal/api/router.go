@@ -192,7 +192,7 @@ func NewRouter(
 					req,
 				)
 				if err != nil {
-					response.Error(c, http.StatusBadRequest, "CLIENT_CREATE_FAILED", "Request could not be completed. Check account access and connection status.")
+					response.Error(c, http.StatusBadRequest, "CLIENT_CREATE_FAILED", err.Error())
 					return
 				}
 				response.Created(c, "Client account created — awaiting API credential validation", acct)

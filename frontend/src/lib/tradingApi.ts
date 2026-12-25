@@ -228,6 +228,10 @@ export const tradingApi = {
     apiRequest<{ account_id: string }>(`/accounts/${accountId}/revoke`, {
       method: 'POST',
     }),
+  approvePermissions: (accountId: string) =>
+    apiRequest<ClientAccount>(`/accounts/${accountId}/approve-permissions`, {
+      method: 'POST',
+    }),
   toggleAutomation: (accountId: string, enabled: boolean) =>
     apiRequest<ClientAccount>(`/accounts/${accountId}/toggle-automation`, {
       method: 'POST',

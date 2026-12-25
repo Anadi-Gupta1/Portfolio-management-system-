@@ -1050,6 +1050,36 @@ func (s *Service) ConnectClientAPI(ctx context.Context, orgID, actorUserID, acto
 	return &snapshot, nil
 }
 
+// ApproveClientPermissions allows Master Admin to attest READ_TRADE + withdrawals disabled
+// on an already-saved encrypted client credential version (admin-operated workflow).
+func (s *Service) ApproveClientPermissions(ctx context.Context, orgID, actorUserID, actorRole, accountID string) (*ClientAccount, error) {
+	if actorRole != "master_trader" {
+		return nil, fmt.Errorf("master_trader role required")
+	}
+	s.mu.RLock()
+	acct, ok := s.accounts[accountID]
+	s.mu.RUnlock()
+	if !ok || acct.OrganizationID != orgID {
+		return nil, fmt.Errorf("account not found")
+	}
+	if s.repo != nil && s.repo.IsAvailable() {
+		if err := s.repo.ApproveClientKeyPermissions(ctx, orgID, actorUserID, actorRole, accountID); err != nil {
+			return nil, err
+		}
+	}
+	s.mu.Lock()
+	acct.ConnectionStatus = "CONNECTED"
+	acct.PermissionStatus = "READ_TRADE"
+	acct.WithdrawalDisabled = true
+	acct.BalanceAvailable = true
+	acct.LastSyncAt = time.Now().UTC()
+	snapshot := *acct
+	s.mu.Unlock()
+	s.recordAudit(orgID, actorUserID, actorRole, "OPERATOR_PERMISSIONS_APPROVED", "client_account", accountID,
+		fmt.Sprintf("exchange=%s master_admin_attested READ_TRADE and withdrawals_disabled", acct.ExchangeCode))
+	return &snapshot, nil
+}
+
 // VerifyClientPermissions records an explicit, auditable operator verification of a client's
 // exchange trading and withdrawal-restriction permissions when the exchange API does not expose them.
 func (s *Service) VerifyClientPermissions(ctx context.Context, orgID, actorUserID, actorRole, accountID, permStatus string, withdrawalDisabled bool) (*ClientAccount, error) {
